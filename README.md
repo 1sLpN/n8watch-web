@@ -202,31 +202,20 @@ What runs when, and what each run is for – the default "office hours" schedule
 
 <p align="center"><img src="docs/schedule.svg" alt="Weekly schedule: host discovery Mon–Fri 10:30, full scan Wed 10:00, weekly report Thu 07:00, HTML archive Mon 06:00, worker always on, re-checks on demand" width="100%"></p>
 
-## Requirements
+## Command line
 
-- The core installed from `core/` (`sudo ./setup.sh` or `sudo deploy/install-core-worker.sh` – `/opt/n8watch`) and its runs folder (`<output_dir>/runs`, root-only).
-- Python 3.10+ with FastAPI, Uvicorn, Jinja2 and PyYAML:
-
-```bash
-sudo apt install python3-fastapi python3-uvicorn python3-jinja2 python3-yaml python3-httpx
-```
-
-## Usage
+On an installed server the wizard runs everything as services – the worker imports new runs and writes the HTML
+archive by itself. For the occasional manual step, run the console's command line as the service user:
 
 ```bash
-cd ~/tools/n8watch-web
-cp config/web.example.yaml config/web.yaml     # optional – the defaults fit a standard n8watch install
-
-sudo ./n8web.py import        # runs are root-only; the database is handed to your user afterwards
-./n8web.py serve              # http://127.0.0.1:8088 – as your normal user, never as root
-./n8web.py status
-./n8web.py backup ~/n8web-backup.db
-sudo ./n8web.py archive       # write the HTML archive now (the worker does it on its own)
+n8="sudo -u n8web python3 -I /opt/n8watch-web/n8web.py -c /etc/n8watch-web/web.yaml"
+$n8 status                                   # database summary
+$n8 backup /var/lib/n8web/n8web-backup.db    # consistent copy of the database (never overwrites)
+$n8 user list                                # local accounts (see Sign-in below)
 ```
 
-- **Import** is idempotent. Unchanged runs are skipped (SHA-256). A changed `result.json` replaces the old rows, for example after `n8watch report --run all --reevaluate`. Use `--force` to re-import everything.
-- **Old runs** from before the English IDs: run `sudo ./scripts/n8watch.py report --run all --reevaluate` in n8watch first, then `import --force`.
-- **Remote access:** `serve` only binds to loopback. On a server, Apache with HTTPS and the sign-in sits in front (`deploy/install-sso.sh`, see [docs/INSTALL.md](docs/INSTALL.md)); without it, use an SSH tunnel (`ssh -L 8088:127.0.0.1:8088 kali`).
+`sudo ./setup.sh` → *Status & checks* shows the state of all services. Running the console by hand without the
+wizard (development, lab): [docs/INSTALL.md](docs/INSTALL.md#running-the-console-by-hand).
 
 ## Data and security
 

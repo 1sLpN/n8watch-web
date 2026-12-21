@@ -493,6 +493,30 @@ delete the old secret in Entra once sign-in works.
 only reachable through an SSH tunnel (`ssh -L 8088:127.0.0.1:8088 <web-user>@<host>`, `./n8web.py serve` with
 `auth: local`). Delete the app registration in Entra; database and runs stay.
 
+## Running the console by hand
+
+Without the wizard – for development or a lab machine. Needs the core installed from `core/` (`sudo ./setup.sh` →
+*Scanner only*, or `sudo deploy/install-core-worker.sh` – `/opt/n8watch`) with its runs folder
+(`<output_dir>/runs`, root-only), and Python 3 with FastAPI, Uvicorn, Jinja2 and PyYAML:
+
+```bash
+sudo apt install python3-fastapi python3-uvicorn python3-jinja2 python3-yaml python3-httpx
+
+cd ~/tools/n8watch-web
+cp config/web.example.yaml config/web.yaml     # optional – the defaults fit a standard n8watch install
+
+sudo ./n8web.py import        # runs are root-only; the database is handed to your user afterwards
+./n8web.py serve              # http://127.0.0.1:8088 – as your normal user, never as root
+./n8web.py status
+./n8web.py backup ~/n8web-backup.db
+sudo ./n8web.py archive       # write the HTML archive now
+```
+
+- **Import** is idempotent. Unchanged runs are skipped (SHA-256). A changed `result.json` replaces the old rows, for
+  example after `n8watch report --run all --reevaluate`. Use `--force` to re-import everything.
+- **Remote access:** `serve` only binds to loopback. Put Apache with HTTPS and the sign-in in front
+  (`deploy/install-sso.sh`, step 6) or use an SSH tunnel (`ssh -L 8088:127.0.0.1:8088 <web-user>@<host>`).
+
 ## Troubleshooting
 
 Logs: `sudo tail -20 /var/log/apache2/error.log` (sign-in) and
