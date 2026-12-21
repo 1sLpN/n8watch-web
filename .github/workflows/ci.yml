@@ -36,16 +36,28 @@ jobs:
           pip install --quiet --no-deps --require-hashes \
             -r requirements.lock -r core/requirements.lock -r tests/requirements-test.lock
 
+      # the checkout belongs to the runner user (uid 1001); the root worker rightly refuses to run code that a
+      # non-root user could change – so the suites run from a root-owned copy, as on the scanner (/opt/…)
+      - name: Root-owned copy
+        run: |
+          cp -a "$GITHUB_WORKSPACE" /opt/n8watch-web
+          chown -R root:root /opt/n8watch-web
+          chmod -R go-w /opt/n8watch-web
+
       - name: Console self-test
+        working-directory: /opt/n8watch-web
         run: python3 -B tests/selftest.py --n8watch core
 
       - name: Console security test (root worker)
-        run: python3 -B -I tests/security_test.py --n8watch core
+        working-directory: /opt/n8watch-web
+        run: python3 -B -I tests/security_test.py --n8watch /opt/n8watch-web/core
 
       - name: Core self-test
+        working-directory: /opt/n8watch-web
         run: python3 -B core/tests/selftest.py
 
       - name: Core security test
+        working-directory: /opt/n8watch-web
         run: python3 -B core/tests/security_test.py
 
   checks:
@@ -72,17 +84,8 @@ jobs:
             echo "::error::secret pattern found in the files listed above"; exit 1; fi
           echo "no secret patterns"
 
-      # Optional: repository secret RELEASE_FORBID = regex of names that must never be published.
-      # Only file names are printed – never the matching lines or the pattern itself (the log is public).
-      - name: No forbidden names
-        env:
-          FORBID: ${{ secrets.RELEASE_FORBID }}
-        run: |
-          if [ -z "$FORBID" ]; then echo "RELEASE_FORBID not set – skipped"; exit 0; fi
-          hits=$(git grep -lIiE -- "$FORBID" -- ':!tools/release.sh' || true)
-          if [ -n "$hits" ]; then
-            echo "::error::forbidden name found in $(echo "$hits" | wc -l) file(s):"; echo "$hits"; exit 1; fi
-          echo "no forbidden names"
+      # The check for company and host names deliberately runs only locally (tools/release.sh --forbid): the
+      # names must not appear anywhere in this public repository, not even as a secret's matches in a public log.
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
         with:
