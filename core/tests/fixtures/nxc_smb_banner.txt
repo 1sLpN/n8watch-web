@@ -1,0 +1,3 @@
+SMB         10.70.0.10    445    DC01             [*] Windows Server 2022 Build 20348 x64 (name:DC01) (domain:corp.local) (signing:True) (SMBv1:False)
+SMB         10.71.0.44    445    FS-OLD           [*] Windows Server 2012 R2 Standard 9600 x64 (name:FS-OLD) (domain:corp.local) (signing:False) (SMBv1:True)
+SMB         10.72.0.70    445    CL-0815          [*] Windows 10 / Server 2019 Build 19045 x64 (name:CL-0815) (domain:corp.local) (signing:False) (SMBv1:False) (Null Auth:True)

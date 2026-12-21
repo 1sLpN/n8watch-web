@@ -1,0 +1,4 @@
+# test-only dependencies (CI and local test runs) – not installed on the scanner
+# the pinned set with hashes is requirements-test.lock (pip-compile --generate-hashes)
+-c ../requirements.lock
+httpx2==2.13.1

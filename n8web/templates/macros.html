@@ -1,0 +1,91 @@
+{% macro pill(st) %}<span class="pill {{ st or '' }}">{{ st|status }}</span>{% endmacro %}
+{% macro cells(seq, runs) %}<span class="cells">{% for c in seq %}<span class="cell {{ CELL[c][0] }}" title="{{ runs[loop.index0] if runs|length > loop.index0 else '' }}: {{ CELL[c][1] }}"></span>{% endfor %}</span>{% endmacro %}
+{% macro legend() %}<div class="legend">{% for k in ['O','P','I','B','N','X'] %}<span><span class="cell {{ CELL[k][0] }}"></span>{{ CELL[k][1] }}</span>{% endfor %}</div>{% endmacro %}
+{% macro delta(cur, prev) %}{% if prev is not none %}{% set d = cur - prev %}{% if d > 0 %}<span class="up">+{{ d }}</span>{% elif d < 0 %}<span class="down">{{ d }}</span>{% else %}<span class="muted">±0</span>{% endif %}{% endif %}{% endmacro %}
+{% macro compare(ch, prev) %}
+{% if not ch %}<p class="muted">No previous run to compare with.</p>
+{% else %}
+<div class="list">
+  <div class="i"><b class="up">{{ ch.rows|sum(attribute='added', start=[])|length }}</b><span>newly affected (device was there last time)</span></div>
+  <div class="i"><b class="down">{{ ch.rows|sum(attribute='fix', start=[])|length }}</b><span>fixed</span></div>
+  <div class="i"><b style="color:var(--info)">{{ ch.new_devices|length }}</b><span>new devices{% if ch.new_devices %}: {% for d in ch.new_devices[:6] %}<a href="/devices/{{ d.key|key }}">{{ d.label }}</a>{{ ', ' if not loop.last }}{% endfor %}{% if ch.new_devices|length > 6 %} …{% endif %}{% endif %}</span></div>
+  <div class="i"><b class="muted">{{ ch.unseen_devices|length }}</b><span>not seen this time{% if ch.unseen_devices %}: {% for d in ch.unseen_devices[:6] %}<a href="/devices/{{ d.key|key }}">{{ d.label }}</a>{% if d.taken_by %} <span class="muted">(IP now {{ d.taken_by|person }})</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</span></div>
+  {% if ch.meth %}<div class="i"><b style="color:var(--err)">{{ ch.meth|length }}</b><span>measurement changed – not comparable: {% for m in ch.meth %}<a href="/findings/{{ m.id }}">{{ m.id }}</a>{{ ', ' if not loop.last }}{% endfor %}</span></div>{% endif %}
+</div>
+{% set real = ch.rows|rejectattr('neutral')|list %}
+{% if real %}
+<div class="scroll"><table class="t">
+<thead><tr><th scope="col" style="width:16%">Finding</th><th scope="col" style="width:22%">Status</th><th scope="col" style="width:62%">Change</th></tr></thead>
+<tbody>
+{% for r in real %}
+<tr><th scope="row"><a href="/findings/{{ r.id }}" class="mono">{{ r.id }}</a><div class="why">{{ titles.get(r.id, '') }}</div></th>
+<td>{{ r.p|status }} → {{ pill(r.s) }}</td>
+<td>{% if r.added %}<div><span class="up">+ newly affected:</span> {{ r.added|join(', ') }}</div>{% endif %}
+{% if r.fix %}<div><span class="down">− fixed:</span> {{ r.fix|join(', ') }}</div>{% endif %}
+{% if r.newdev %}<div class="muted">new devices: {{ r.newdev|join(', ') }}</div>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endif %}
+{% endmacro %}
+{% macro markform(targets, back, csrf, max_days, today) %}
+<form method="post" action="/marks" class="markform">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+  <fieldset><legend class="fl">Applies to</legend>
+  {% for value, label in targets %}<label class="rad"><input type="radio" name="target" value="{{ value }}"{{ ' checked' if loop.first }}> {{ label }}</label>{% endfor %}
+  </fieldset>
+  <fieldset><legend class="fl">Mark as</legend>
+  <label class="rad big"><input type="radio" name="kind" value="reviewed"> <span><b>Reviewed</b><br><span class="muted small">false positive / not exploitable – counts 0 points</span></span></label>
+  <label class="rad big"><input type="radio" name="kind" value="accepted" checked> <span><b>Accepted risk</b><br><span class="muted small">still counts, shown as accepted – needs an expiry</span></span></label>
+  </fieldset>
+  <label class="fld">Reason (required)<textarea name="reason" rows="3" required minlength="5" maxlength="2000" placeholder="why, who decided, compensating controls"></textarea></label>
+  <div class="two">
+    <label class="fld">Owner<input name="owner" maxlength="120" placeholder="team or person"></label>
+    <label class="fld">Expires<input type="date" name="expires" min="{{ today }}"></label>
+  </div>
+  <div class="muted small">Accepted risks need an expiry (at most {{ max_days }} days). After it the entry counts as open again. Every change is written to the audit log.</div>
+  <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn primary">Save mark</button></div>
+</form>
+{% endmacro %}
+{% macro markhosts(fid, hosts, back, csrf, max_days, today) %}
+<form method="post" action="/marks" class="markform mh" data-markhosts>
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="fid" value="{{ fid }}">
+  <fieldset><legend class="fl">Applies to</legend>
+    <div class="seg2"><label><input type="radio" name="scope" value="all" checked> All affected ({{ hosts|length }})</label><label><input type="radio" name="scope" value="hosts"> Choose hosts</label></div>
+  </fieldset>
+  <div class="mh-pick" data-mh-pick>
+    <input type="search" class="mh-q" data-mh-q placeholder="Search name, IP or OS …" aria-label="Search hosts">
+    <div class="mh-bar"><span data-mh-count>{{ hosts|length }} hosts</span><span><button type="button" class="link" data-mh-all>Select shown</button><button type="button" class="link muted" data-mh-none>Clear</button></span></div>
+    <div class="mh-list">
+    {% for h in hosts %}<label class="mh-row" data-text="{{ h.label|lower }} {{ h.ip }} {{ h.os|lower }}"><input type="checkbox" name="device" value="{{ h.key }}"><span class="mh-n"><b>{{ h.label }}</b><small>{{ h.os or '–' }}</small></span><span class="mh-ip">{{ h.ip }}</span></label>
+    {% endfor %}</div>
+    <div class="mh-chips" data-mh-chips></div>
+  </div>
+  <fieldset><legend class="fl">Mark as</legend>
+    <div class="seg2"><label><input type="radio" name="kind" value="reviewed" checked> ✓ Reviewed</label><label><input type="radio" name="kind" value="accepted"> ⚑ Accepted risk</label></div>
+    <div class="muted small" data-mh-hint>False positive or not exploitable – counts 0 points.</div>
+  </fieldset>
+  <label class="fld">Reason<textarea name="reason" rows="3" required minlength="5" maxlength="2000" placeholder="Why, who decided, compensating controls"></textarea></label>
+  <div class="two" data-mh-acc>
+    <label class="fld">Owner<input name="owner" maxlength="120" placeholder="team or person"></label>
+    <label class="fld">Expires<input type="date" name="expires" min="{{ today }}"></label>
+  </div>
+  <div class="muted small" data-mh-acc>Accepted risks need an expiry (at most {{ max_days }} days); afterwards the entry counts as open again.</div>
+  <button type="submit" class="btn primary mh-save" data-mh-save>Save mark</button>
+</form>
+{% endmacro %}
+{% macro marklist(ms, back, csrf, empty='No active mark.') %}
+{% for mk in ms %}
+<div class="mk {{ mk.kind }}">
+  <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>{{ '✓ Reviewed' if mk.kind == 'reviewed' else '⚑ Accepted risk' }}</b><span class="mono small muted">#{{ mk.id }} · {{ 'all findings' if mk.fid == '*' else mk.fid }} @ {{ 'all hosts' if mk.device == '*' else mk.device|devlabel }}</span></div>
+  <div class="small">{{ mk.reason }}</div>
+  <div class="mono small muted">{{ mk.created_by|person }} · {{ mk.created_at|dt }}{% if mk.owner %} · owner {{ mk.owner }}{% endif %}{% if mk.expires %} · until {{ mk.expires }}{% endif %}</div>
+  {% if ident.can('mark') %}<form method="post" action="/marks/{{ mk.id }}/revoke" style="display:flex;gap:6px;margin-top:6px">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    <input name="reason" placeholder="reason for revoking (optional)" style="flex:1;font:12px var(--sans)" aria-label="Reason for revoking">
+    <button type="submit" class="btn small">Revoke</button>
+  </form>{% endif %}
+</div>
+{% else %}<div class="muted small">{{ empty }}</div>
+{% endfor %}
+{% endmacro %}

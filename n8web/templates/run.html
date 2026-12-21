@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "macros.html" import pill, compare, delta %}
+{% block title %}Run {{ run.id }}{% endblock %}
+{% block main %}
+<div class="head">
+<div><div class="small muted"><a href="/runs">Runs</a> / {{ run.id }}</div>
+<h1 class="mono" style="font-size:22px">{{ run.id }}</h1>
+<div class="muted small">{{ run.started|dt }}{% if run.finished %} – {{ run.finished|dt }}{% endif %} · profile {{ run.profile }}{% if run.scanner %} · scanner {{ run.scanner }}{% endif %} · imported {{ run.imported_at|dt }}</div></div>
+<div class="filters"><a class="btn" href="/findings?run={{ run.id }}">Findings of this run</a></div>
+</div>
+<div class="kpis">
+  <div class="kpi"><div class="l">Exposure score</div><div class="v band-{{ run.band }}">{{ run.exposure }}</div><div class="s">{{ run.band }}{% if prev %} · {{ delta(run.exposure, prev.exposure) }} vs. previous{% endif %}</div></div>
+  <div class="kpi"><div class="l">Open</div><div class="v" style="color:var(--crit)">{{ run.n_open }}</div><div class="s">{% if prev %}{{ delta(run.n_open, prev.n_open) }}{% endif %}</div></div>
+  <div class="kpi"><div class="l">To review</div><div class="v" style="color:var(--med)">{{ run.n_review }}</div><div class="s">{% if prev %}{{ delta(run.n_review, prev.n_review) }}{% endif %}</div></div>
+  <div class="kpi"><div class="l">Devices</div><div class="v">{{ run.n_hosts }}</div><div class="s">{% if prev %}{{ delta(run.n_hosts, prev.n_hosts) }}{% endif %}</div></div>
+</div>
+<section class="card">
+<h2>Exposure per group</h2>
+<div class="scroll"><table class="t">
+<thead><tr><th scope="col" style="width:34%">Group</th><th scope="col" style="width:14%" class="num">Score</th><th scope="col" style="width:16%">Band</th><th scope="col" style="width:14%" class="num">Checked</th><th scope="col" style="width:22%">Top findings</th></tr></thead>
+<tbody>
+{% for g in run.score.groups %}
+<tr><th scope="row">{{ g.name }}{% if g.incomplete %} <span class="pill">incomplete</span>{% endif %}</th>
+<td class="num">{{ g.score if g.score is not none else '–' }}</td><td class="band-{{ g.band }}">{{ g.band }}</td>
+<td class="num">{{ g.checked }}/{{ g.total }}</td>
+<td>{% for t in g.top %}<a href="/findings/{{ t }}?run={{ run.id }}" class="mono small">{{ t }}</a>{{ ', ' if not loop.last }}{% endfor %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<div class="muted small">Score = highest group ({{ run.score.aggregation }}). Points per finding: severity × spread × status – see the finding pages.</div>
+</section>
+<section class="card" id="changes">
+<h2>Changes vs. previous run{% if prev %} <a href="/runs/{{ prev.id }}" class="mono small">{{ prev.id }}</a>{% endif %}</h2>
+{{ compare(ch, prev) }}
+</section>
+{% endblock %}

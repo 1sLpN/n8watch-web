@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "macros.html" import pill %}
+{% block title %}Findings{% endblock %}
+{% block main %}
+<div><div class="eyebrow">Findings{% if current %} · current state{% else %} · stored run{% endif %}</div><h1>All checks</h1>
+<div class="muted small">{% if current %}State as of {{ run.started|dt }} · base run <a href="/report/{{ run.id }}" class="mono">{{ run.id }}</a>{% if n_rc %} + {{ n_rc }} re-check{{ 's' if n_rc > 1 }}{% endif %} · reviewed entries count 0 points{% if n_carried %} · ◌ {{ n_carried }} host{{ 's' if n_carried > 1 }} not seen – last known state counts{% endif %}{% else %}Run <a href="/report/{{ run.id }}" class="mono">{{ run.id }}</a> · {{ run.started|dt }}{% endif %} · Δ = affected entries vs. the state before the latest full run (hosts that were switched off do not count as fixed)</div></div>
+<section class="card">
+<div class="filters">
+  <input type="search" data-filter="fl" placeholder="Filter by ID or title…" aria-label="Filter findings">
+  {% for st in ['OPEN', 'REVIEW', 'INFO', 'RESOLVED', 'MANUAL', 'NOT_CHECKED', 'ERROR'] if counts.get(st) %}
+  <button type="button" class="chip{{ ' on' if st == 'OPEN' }}" data-for="fl" data-val="{{ st }}">{{ st|status }} {{ counts[st] }}</button>
+  {% endfor %}
+  <span class="muted small"><span data-count="fl">{{ findings|length }}</span> shown</span>
+</div>
+<div class="scroll"><table class="t" id="fl">
+<thead><tr><th scope="col" style="width:12%">ID</th><th scope="col" style="width:42%">Finding</th><th scope="col" style="width:10%">Severity</th><th scope="col" style="width:10%" class="num">Affected</th><th scope="col" style="width:7%" class="num">Δ</th><th scope="col" style="width:7%" class="num">Points</th><th scope="col" style="width:12%">Status</th></tr></thead>
+<tbody>
+{% for f in findings %}
+<tr class="rowlink" data-href="/findings/{{ f.fid }}" data-status="{{ f.status or '' }}" data-text="{{ f.fid }} {{ f.title }}">
+<td class="mono muted">{{ f.fid }}</td>
+<th scope="row"><a href="/findings/{{ f.fid }}" style="color:var(--ink)">{{ f.title }}</a></th>
+<td class="sev-{{ f.severity }}">{{ f.severity or '' }}</td><td class="num">{{ f.n_affected or '' }}</td>
+<td class="num">{% if f.delta %}<span class="{{ 'up' if f.delta > 0 else 'down' }}">{{ '%+d'|format(f.delta) }}</span>{% endif %}</td>
+<td class="num">{{ f.points or '' }}</td><td>{{ pill(f.status) }}{% if f.rc %} <span title="re-checked" style="color:#57b8ff">↻</span>{% endif %}{% if f.n_car %} <span class="pill" style="border-color:#566479;color:#a9b6c9" title="{{ f.n_car }} entr{{ 'y' if f.n_car == 1 else 'ies' }} from hosts not seen in the latest full run – last known state, still counted">◌ {{ f.n_car }}</span>{% endif %}{% if f.n_acc %} <span class="pill" title="accepted entries">⚑ {{ f.n_acc }}</span>{% endif %}{% if f.n_rev %} <span class="pill" style="border-color:#57b8ff;color:#57b8ff" title="reviewed entries (0 points)">✓ {{ f.n_rev }}</span>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+</section>
+{% endblock %}

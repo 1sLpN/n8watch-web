@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>n8watch // {% block title %}n8watch{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+</head>
+<body>
+<div class="topbar">
+  <a href="/"><img class="logo" src="/logo.png" alt="n8watch"></a>
+  <nav class="nav" aria-label="Main">
+    <a href="/" class="{{ 'on' if nav == 'now' }}">Current state</a>
+    <a href="/trend" class="{{ 'on' if nav == 'trend' }}">Runs &amp; trend</a>
+    <a href="/findings" class="{{ 'on' if nav == 'findings' }}">Findings</a>
+    <a href="/devices" class="{{ 'on' if nav == 'devices' }}">Hosts</a>
+    <a href="/scans" class="{{ 'on' if nav == 'scans' }}">Scans</a>
+    <a href="/fixes" class="{{ 'on' if nav == 'fixes' }}">Fixes</a>
+    <a href="/archive" class="{{ 'on' if nav == 'archive' }}">Archive</a>
+    <a href="/audit" class="{{ 'on' if nav == 'audit' }}">Audit</a>
+  </nav>
+  <div class="spacer"></div>
+  {% block pill %}{% endblock %}
+  <span class="ro">{% if sso %}{{ me }} · {{ ident.role }} · <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">sign out</button></form>{% else %}{{ me }} (local){% endif %}{% if last_import %} · import {{ last_import|dt }}{% endif %}</span>
+</div>
+<main class="wrap">
+{% if request and request.query_params.get('msg') %}<div class="flash ok" role="status">✓ {{ request.query_params.get('msg') }}</div>{% endif %}
+{% if request and request.query_params.get('err') %}<div class="flash err" role="alert">✕ {{ request.query_params.get('err') }}</div>{% endif %}
+{% block main %}{% endblock %}
+</main>
+{% if source_url %}<footer class="srcnote">n8watch · <a href="{{ source_url }}" rel="noopener noreferrer">source code</a> · AGPL-3.0</footer>{% endif %}
+<script src="/static/app.js"></script>
+</body>
+</html>

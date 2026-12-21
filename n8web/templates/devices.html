@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}Hosts{% endblock %}
+{% macro qs(ff=f, gg=g, vv=v, ss='') %}?f={{ ff }}&g={{ gg }}&v={{ vv }}{% if ss %}&sel={{ ss|key }}{% endif %}{% if qtext %}&q={{ qtext|urlencode }}{% endif %}{% endmacro %}
+{% macro chips(h) %}{% for it in h['items'] if it.status in ('OPEN', 'REVIEW') %}{% if it.mark and it.mark.kind == 'reviewed' %}<span class="fid" style="color:#57b8ff;border:1px solid rgba(87,184,255,.4);text-decoration:line-through" title="{{ it.fid }} reviewed: {{ it.mark.reason }}">{{ it.fid[-3:] }}</span>{% elif it.mark %}<span class="fid" style="color:#a9b6c9;border:1px solid #566479" title="{{ it.fid }} accepted until {{ it.mark.expires }}: {{ it.mark.reason }}">⚑{{ it.fid[-3:] }}</span>{% else %}<span class="fid{{ ' rev' if it.status == 'REVIEW' }}" style="color:{{ SEV_COL[it.sev] }};background:color-mix(in srgb,{{ SEV_COL[it.sev] }} 15%,transparent)" title="{{ it.fid }} {{ it.title }}">{{ it.fid[-3:] }}</span>{% endif %}{% endfor %}{% endmacro %}
+{% block main %}
+<div class="hero">
+  <div class="eyebrow">Hosts · current state</div>
+  <h1>Open findings per host</h1>
+  <div class="meta-row">
+    <div><span class="k">State as of</span>{{ as_of|dt }}</div>
+    <div><span class="k">Base run</span>{{ base|dt }} (full){% if n_rc %} + {{ n_rc }} re-check{{ 's' if n_rc > 1 }}{% endif %}</div>
+    <div><span class="k">Hosts seen</span>{{ counts.all }}</div>
+    <div><span class="k">Identity</span>SMB name · certificate · IP</div>
+  </div>
+</div>
+
+<div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+  <a class="kc" href="{{ qs('open') }}"><span class="kv" style="color:#ff465a">{{ counts.open }}</span><span class="kl">Hosts with open findings</span></a>
+  <a class="kc" href="{{ qs('crit', 'sev') }}"><span class="kv" style="color:#ff465a">{{ counts.crit }}</span><span class="kl">… with critical findings</span></a>
+  <a class="kc" href="{{ qs('review') }}"><span class="kv" style="color:#ff9d3c">{{ counts.review }}</span><span class="kl">Review only</span></a>
+  <a class="kc" href="{{ qs('clean') }}"><span class="kv" style="color:#56e0bf">{{ counts.clean }}</span><span class="kl">Clean</span></a>
+  <a class="kc" href="{{ qs('new') }}"><span class="kv" style="color:#57b8ff">{{ counts.new }}</span><span class="kl">New in the latest full run</span></a>
+  <a class="kc" href="{{ qs('gone') }}"><span class="kv" style="color:#76859e">{{ counts.gone }}</span><span class="kl">Not seen now · last known state counts{% if counts.long %} · {{ counts.long }} &gt; {{ long_days }} days{% endif %}</span></a>
+</div>
+{% set tot = [counts.all, 1]|max %}
+<div class="surface" style="display:flex;height:8px;border-radius:3px;overflow:hidden;border:1px solid var(--line)" aria-hidden="true"><i style="width:{{ counts.open / tot * 100 }}%;background:#ff465a"></i><i style="width:{{ counts.review / tot * 100 }}%;background:#ff9d3c"></i><i style="width:{{ counts.clean / tot * 100 }}%;background:#56e0bf"></i></div>
+
+<h2 class="sec">Hosts</h2>
+<form class="filters hostbar" method="get" action="/devices">
+  <input type="search" name="q" value="{{ qtext }}" placeholder="Search name, IP, OS, finding …" aria-label="Search hosts" class="hb-q">
+  <span class="hb-sep" aria-hidden="true"></span>
+  {% for k, lbl, col in [('all', 'All', ''), ('open', 'Open', '#ff465a'), ('crit', 'Critical', '#ff465a'), ('review', 'Review', '#ff9d3c'), ('clean', 'Clean', '#56e0bf'), ('new', 'New', '#57b8ff'), ('rc', '↻ Re-checked', '#57b8ff'), ('gone', '◌ Not seen', '#76859e'), ('long', 'Not seen > ' ~ long_days ~ ' d', '#76859e'), ('retired', 'Removed', '#566479')] %}
+  <a class="chip{{ ' on' if f == k }}" href="{{ qs(k) }}">{% if col %}<i class="dot{{ ' ring' if k == 'crit' }}" style="background:{{ col }};color:{{ col }}"></i>{% endif %}{{ lbl }} {{ counts[k] }}</a>
+  {% endfor %}
+  <input type="hidden" name="f" value="{{ f }}"><input type="hidden" name="v" value="{{ v }}">
+  <span class="hb-end">
+  {% if v == 'tiles' %}<label class="small muted mono">Group
+  <select name="g" data-autosubmit>
+    {% for k, lbl in [('net', 'network'), ('os', 'OS'), ('sev', 'worst severity'), ('none', 'none')] %}<option value="{{ k }}"{{ ' selected' if g == k }}>{{ lbl }}</option>{% endfor %}
+  </select></label>{% else %}<input type="hidden" name="g" value="{{ g }}">{% endif %}
+  <span class="seg" role="group" aria-label="View"><a href="{{ qs(f, g, 'list') }}" class="{{ 'on' if v != 'tiles' }}">☰ List</a><a href="{{ qs(f, g, 'tiles') }}" class="{{ 'on' if v == 'tiles' }}">▦ Tiles</a></span>
+  </span>
+</form>
+
+<div class="row" id="hostwrap">
+<div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px">
+{% if not hosts %}<p class="muted">No host matches.</p>{% endif %}
+{% if v == 'tiles' %}
+  {% for grp in groups %}
+  <section style="display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b style="font-size:14px">{{ grp.name }}</b><span class="mono small muted">{{ grp.hosts|length }} hosts · {{ grp.open }} with open findings</span></div>
+    <div class="hgrid">
+    {% for h in grp.hosts %}
+      <a class="htile{{ ' sel' if sel and sel.key == h.key }}" data-panel href="{{ qs(f, g, v, h.key) }}" style="border-left:3px solid {{ SEV_COL[h.worst] if h.worst else ('#56e0bf' if h.seen_now else '#566479') }}">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px"><b class="mono" style="font-size:12.5px">{{ h.label }}</b><span class="mono muted" style="font-size:10px">{{ h.ip or '' }}{% if h.conflict %} <span class="conflict" title="Identity conflict: {{ h.conflict|join(', ') }}">⚠</span>{% endif %}</span></div>
+        <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ h.os or '–' }}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:3px;min-height:17px">{{ chips(h) }}</div>
+        <div class="mono" style="display:flex;justify-content:space-between;font-size:10px;letter-spacing:.05em;text-transform:uppercase">
+          <span style="color:{{ '#ff465a' if h.n_open else ('#ff9d3c' if h.n_review else ('#56e0bf' if h.seen_now else '#76859e')) }}">{% if h.n_open %}{{ h.n_open }} open{% if h.n_review %} · {{ h.n_review }} review{% endif %}{% elif h.n_review %}{{ h.n_review }} review{% elif h.seen_now %}clean{% else %}not seen{% endif %}{% if not h.seen_now and (h.n_open or h.n_review) %} · ◌ last known{% endif %}</span><b>+{{ h.pts }}</b></div>
+        {% if h.rc %}<div class="mono" style="font-size:9.5px;color:#57b8ff">↻ re-check {{ h.checked|dt('%d %b %H:%M') }}</div>{% endif %}
+      </a>
+    {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+{% else %}
+  {% if bulk %}<form method="post" action="/retire" id="bulkretire" class="filters" style="align-items:center">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    <span class="small muted">Tick hosts to remove them (back automatically when a scan finds them again), then</span>
+    <input name="reason" maxlength="500" required placeholder="reason, e.g. scrapped – ticket 4711" style="flex:1 1 240px">
+    <button type="submit" class="btn">Remove selected</button>
+  </form>{% endif %}
+  <section class="card" style="padding:0"><div class="scroll"><table class="t ht1" style="min-width:1040px;table-layout:fixed">
+  <thead><tr>{% if bulk %}<th scope="col" style="width:3%"><input type="checkbox" data-checkall="dev" aria-label="select all"></th>{% endif %}<th scope="col" style="width:14%">Host</th><th scope="col" style="width:10%">IP</th><th scope="col" style="width:25%">OS</th><th scope="col" style="width:6%" class="num">Open</th><th scope="col" style="width:7%" class="num">Review</th><th scope="col" style="width:18%">Findings</th><th scope="col" style="width:6%" class="num">Points</th><th scope="col" style="width:14%">Last checked</th></tr></thead>
+  <tbody>
+  {% for h in hosts %}
+  <tr class="rowlink{{ ' rsel' if sel and sel.key == h.key }}" data-panel data-href="{{ qs(f, g, v, h.key) }}">
+    {% if bulk %}<td><input type="checkbox" name="dev" value="{{ h.key }}" form="bulkretire" aria-label="select {{ h.label }}"></td>{% endif %}
+    <th scope="row" style="box-shadow:inset 3px 0 0 {{ SEV_COL[h.worst] if h.worst else ('#56e0bf' if h.seen_now else '#566479') }}"><a href="{{ qs(f, g, v, h.key) }}" data-panel class="mono" style="color:{{ 'var(--ink)' if h.seen_now else '#a9b6c9' }};font-size:12px">{{ '◌ ' if not h.seen_now }}{{ h.label }}</a></th>
+    <td class="mono small">{{ h.ip or '' }}{% if h.conflict %} <span class="conflict" title="Identity conflict: {{ h.label }} answered on {{ h.conflict|join(', ') }} at the same time (LAN + Wi-Fi, or two devices with the same name). Findings close only once every address was checked.">⚠ {{ h.conflict|length }} IPs</span>{% endif %}</td><td class="small muted" title="{{ h.os }}">{{ h.os }}</td>
+    <td class="num" style="color:#ff465a">{{ h.n_open or '' }}</td><td class="num" style="color:#ff9d3c">{{ h.n_review or '' }}</td>
+    <td title="{% for it in h['items'] if it.status in ('OPEN', 'REVIEW') %}{{ it.fid }} {% endfor %}"><span style="display:flex;flex-wrap:nowrap;gap:3px;overflow:hidden">{{ chips(h) }}</span></td>
+    <td class="num">{{ h.pts }}</td>
+    <td class="mono small" style="color:{{ '#57b8ff' if h.rc else ('#ff9d3c' if h.long else 'var(--muted)') }}">{% if h.retired %}removed {{ h.retired.created_at|short }}{% elif not h.seen_now %}seen {{ h.last_seen|short if h.last_seen else '–' }}{{ ' · > ' ~ long_days ~ ' d' if h.long }}{% else %}{{ h.checked|dt('%d %b %H:%M') if h.checked else '–' }}{{ ' ↻' if h.rc }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div></section>
+{% endif %}
+</div>
+
+{% if sel %}
+<aside class="panel" id="hostpanel" style="flex:1 1 360px;max-width:440px;position:sticky;top:76px">
+  <div style="padding:16px 18px 10px;display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;gap:6px;align-items:center"><span class="st" style="color:{{ '#ff465a' if sel.n_open else ('#ff9d3c' if sel.n_review else '#56e0bf') }}">{% if sel.n_open %}{{ sel.n_open }} OPEN{% elif sel.n_review %}{{ sel.n_review }} REVIEW{% else %}CLEAN{% endif %}</span>{% if sel.source %}<span class="st" style="color:var(--muted);border-color:var(--line)">via {{ sel.source }}</span>{% endif %}<a href="{{ qs(f, g, v) }}" data-panel class="st" style="margin-left:auto;color:var(--muted);border-color:var(--line)">close ×</a></div>
+    <h3 style="margin:0;font:600 19px var(--mono)">{{ sel.label }}</h3>
+    <div class="mono small muted">{{ sel.ip or '' }}{% if sel.os %} · {{ sel.os }}{% endif %}</div>
+    {% if sel.retired %}
+    <div class="note" style="border-left:3px solid #566479">
+      <b>Removed</b> since {{ sel.retired.created_at|dt }} by {{ sel.retired.created_by|person }}: {{ sel.retired.reason }}<br>
+      <span class="small muted">Not in the current state, the score or the host list. Ends automatically if the device shows up again.</span>
+      {% if ident.can('operate') %}<form method="post" action="/retire/{{ sel.retired.id }}/revoke" class="filters" style="margin-top:6px">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+        <input name="reason" maxlength="500" placeholder="why (optional)" style="flex:1 1 160px"><button type="submit" class="btn">Count again</button>
+      </form>{% endif %}
+    </div>
+    {% elif not sel.seen_now %}
+    <div class="note" style="border-left:3px solid #76859e">
+      <b>◌ Not seen</b> since {{ sel.last_seen|day if sel.last_seen else '–' }}{% if sel.long %} (more than {{ long_days }} days){% endif %}.
+      {% if sel['items'] %}Its last known findings keep counting – nothing is fixed until a run reaches it again.{% else %}It had no open findings when it was last seen.{% endif %}
+      {% if ident.can('operate') %}<form method="post" action="/retire" class="filters" style="margin-top:6px">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="dev" value="{{ sel.key }}">
+        <input name="reason" maxlength="500" required placeholder="scrapped? reason / ticket" style="flex:1 1 160px"><button type="submit" class="btn">Remove</button>
+      </form>{% endif %}
+    </div>
+    {% endif %}
+    <div class="filters" style="margin-top:4px"><a class="btn" href="/devices/{{ sel.key|key }}" style="font:600 12px var(--mono);color:#06221b;background:var(--accent);border-color:var(--accent)">Open host page →</a>{% if sel_rc and ident.can('operate') %}<a class="btn" href="{{ sel_rc }}" style="font:12px var(--mono)">↻ Re-check</a>{% endif %}</div>
+  </div>
+  <div class="tabs"><a class="on">Findings ({{ sel['items']|length }})</a></div>
+  <div style="padding:14px 18px;display:flex;flex-direction:column;gap:8px">
+  {% for it in sel['items'] %}
+    <a href="/devices/{{ sel.key|key }}?f={{ it.fid }}" style="border:1px solid var(--line);border-left:3px solid {{ '#ff465a' if it.status == 'OPEN' else ('#ff9d3c' if it.status == 'REVIEW' else '#57b8ff') }};border-radius:8px;padding:8px 10px;color:var(--ink);display:flex;flex-direction:column;gap:2px">
+      <span style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:12.5px">{{ it.title }}</b><span class="mono" style="font-size:10px;color:{{ '#ff465a' if it.status == 'OPEN' else ('#ff9d3c' if it.status == 'REVIEW' else '#57b8ff') }}">{{ it.status|status|upper }}</span></span>
+      <span class="mono" style="font-size:10.5px;color:#7d8ba1">{{ it.fid }} · {{ it.sev }} · +{{ it.pts }}{% if it.mark %} · <span class="mbadge {{ it.mark.kind }}">{{ '✓ reviewed' if it.mark.kind == 'reviewed' else '⚑ accepted until ' ~ it.mark.expires }}</span>{% endif %}</span>
+      <span class="mono" style="font-size:11px;color:var(--muted)">{{ it.entries[0] }}{% if it.entries|length > 1 %} (+{{ it.entries|length - 1 }}){% endif %}</span>
+    </a>
+  {% else %}<div class="small" style="color:#56e0bf">No open findings on this host.</div>
+  {% endfor %}
+  {% if sel.ports %}<div class="fl" style="margin-top:6px">Services</div><div class="tags">{% for p in sel.ports %}<span class="tag">{{ p }}</span>{% endfor %}</div>{% endif %}
+  </div>
+</aside>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Archive{% endblock %}
+{% block main %}
+<div class="hero">
+  <div class="eyebrow">Runs & trend · archive</div>
+  <h1>HTML archive</h1>
+  <div class="meta-row">
+    <div><span class="k">Weekly snapshot</span>{% if enabled %}{{ wd }} from {{ '%02d'|format(hour) }}:00 (worker){% else %}off{% endif %}</div>
+    <div><span class="k">Folder</span><span class="mono">{{ adir }}</span></div>
+    <div><span class="k">Files</span>self-contained, open without the console</div>
+  </div>
+</div>
+<p class="muted small"><a href="/trend">← Runs & trend</a> · Files are written once and never changed. The weekly snapshot is the current state of that week (full run + re-checks, marks, last known state of hosts not seen).</p>
+
+<div class="row">
+<section class="card" style="flex:1 1 420px">
+  <h2>Weekly current state ({{ weekly|length }})</h2>
+  {% if weekly %}<table class="t"><thead><tr><th scope="col">Week</th><th scope="col">Written</th><th scope="col" class="num">Size</th><th scope="col"></th></tr></thead><tbody>
+  {% for a in weekly %}<tr><th scope="row" class="mono"><a href="/archive/{{ a.name }}" target="_blank" rel="noopener">{{ a.label }}</a></th><td class="mono small">{{ a.when|dt }}</td><td class="num small">{{ (a.size / 1024)|round|int }} KB</td><td><a class="small" href="/archive/{{ a.name }}?download=1">download</a></td></tr>{% endfor %}
+  </tbody></table>{% else %}<p class="muted small">None yet – the worker writes the first one on {{ wd }} from {{ '%02d'|format(hour) }}:00, or now with <code>sudo ./n8web.py archive</code>.</p>{% endif %}
+</section>
+<section class="card" style="flex:1 1 420px">
+  <h2>Full runs ({{ runs_|length }})</h2>
+  {% if runs_ %}<table class="t"><thead><tr><th scope="col">Run</th><th scope="col">Written</th><th scope="col" class="num">Size</th><th scope="col"></th></tr></thead><tbody>
+  {% for a in runs_ %}<tr><th scope="row" class="mono"><a href="/archive/{{ a.name }}" target="_blank" rel="noopener">{{ a.label }}</a></th><td class="mono small">{{ a.when|dt }}</td><td class="num small">{{ (a.size / 1024)|round|int }} KB</td><td><a class="small" href="/archive/{{ a.name }}?download=1">download</a></td></tr>{% endfor %}
+  </tbody></table>{% else %}<p class="muted small">None yet – written by the worker after each import.</p>{% endif %}
+</section>
+</div>
+{% endblock %}

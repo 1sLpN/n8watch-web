@@ -1,0 +1,206 @@
+# Short description per finding for the report (tab "Finding").
+# description = what it is · risk = why it matters · fix = remediation (short form, details in the vendor docs)
+NWATCH-001:
+  description: The SMB server does not enforce signing of SMB packets.
+  risk: Captured NTLM logons can be relayed to this host; with the victim's admin rights this leads to code execution.
+  fix: Enable the GPO "Microsoft network server – Digitally sign communications (always)"; document exceptions (legacy devices).
+NWATCH-002:
+  description: The legacy SMBv1 protocol is enabled.
+  risk: SMBv1 lacks modern protections and was the entry point for worm attacks (EternalBlue/WannaCry).
+  fix: Remove the Windows feature SMB1Protocol; check and replace dependencies (old scanners, NAS) first.
+NWATCH-003:
+  description: RDP accepts connections without Network Level Authentication (NLA).
+  risk: The logon screen is reachable without prior authentication – larger pre-auth attack surface, information leakage, DoS.
+  fix: Enable the GPO "Require user authentication for remote connections by using Network Level Authentication".
+NWATCH-004:
+  description: The host answers NetBIOS status queries (UDP 137) with computer name, domain and MAC address.
+  risk: Makes network reconnaissance without credentials easier for attackers.
+  fix: Disable NetBIOS over TCP/IP (DHCP option or adapter setting), filter UDP 137 between networks.
+NWATCH-005:
+  description: Clients resolve names via NetBIOS broadcast (NBT-NS) when DNS has no answer.
+  risk: An attacker in the same segment answers the query (e.g. Responder) and receives NTLM hashes.
+  fix: Disable NetBIOS over TCP/IP on all clients.
+NWATCH-006:
+  description: Clients resolve names via LLMNR multicast when DNS has no answer.
+  risk: An attacker in the same segment answers and receives NTLM hashes (Responder).
+  fix: Enable the GPO "Turn off multicast name resolution" (DNS Client).
+NWATCH-007:
+  description: Devices use multicast DNS (mDNS, UDP 5353) for name resolution.
+  risk: As with LLMNR, attackers in the segment can spoof answers and capture logons.
+  fix: Disable mDNS on Windows via registry/GPO or block inbound UDP 5353; check printers and Apple devices separately.
+NWATCH-008:
+  description: NTLM authentication is allowed in the domain.
+  risk: NTLM is the basis for relay and pass-the-hash attacks.
+  fix: Audit NTLM usage, forbid NTLMv1, restrict NTLM step by step; until then enforce signing/EPA everywhere.
+NWATCH-009:
+  description: Authenticated domain users can query who is logged on to a server (NetSessionEnum).
+  risk: Attackers find out where administrators log on and plan targeted attack paths.
+  fix: Restrict NetSessionEnum permissions (e.g. NetCease or the SrvsvcSessionInfo registry value).
+NWATCH-010:
+  description: Kerberos pre-authentication reveals whether a username exists.
+  risk: Basis for password spraying against valid accounts.
+  fix: Account lockout policy, monitoring of events 4768/4771, strong passwords. Deliberately not tested.
+NWATCH-011:
+  description: The password of the krbtgt account has not been changed for a long time.
+  risk: Forged Kerberos tickets (golden tickets) made with an old krbtgt hash remain valid.
+  fix: Reset the krbtgt password twice, with a gap in between, on a regular basis (Microsoft script New-KrbtgtKeys.ps1).
+NWATCH-012:
+  description: ms-DS-MachineAccountQuota is greater than 0 – regular users may create computer accounts.
+  risk: Self-created computer accounts are a building block of many attacks (e.g. resource-based constrained delegation, relay chains).
+  fix: Set the value to 0 and delegate creating computer accounts to specific groups.
+NWATCH-013:
+  description: User accounts with a service principal name (SPN) – any domain user can request Kerberos tickets for them.
+  risk: The tickets can be cracked offline, exposing weak service account passwords.
+  fix: Use gMSAs or very long random passwords, allow AES only, remove SPNs that are not needed.
+NWATCH-014:
+  description: Accounts are trusted for unconstrained delegation.
+  risk: These systems store the tickets of connecting users; whoever takes them over can impersonate those users – up to domain admin.
+  fix: Switch to constrained delegation; mark sensitive accounts as "sensitive and cannot be delegated" or add them to Protected Users.
+NWATCH-015:
+  description: Telnet is enabled.
+  risk: Telnet transmits everything in cleartext, including credentials.
+  fix: Disable Telnet and use SSH; allow management only from the management network.
+NWATCH-016:
+  description: The device answers to default SNMP communities (e.g. public, private).
+  risk: Configuration and network information can be read; with a write community, changes may be possible.
+  fix: Change the communities or use SNMPv3, restrict access via ACL to management systems.
+NWATCH-017:
+  description: The SQL Server Browser service (UDP 1434) is reachable.
+  risk: It reveals instance names, versions and ports, making targeted attacks easier.
+  fix: Disable the Browser service when fixed ports are used; filter UDP 1434.
+NWATCH-018:
+  description: Shares or user lists can be retrieved without logging on (null/guest session).
+  risk: Data leakage and reconnaissance without valid credentials.
+  fix: Restrict null sessions (RestrictAnonymous, RestrictNullSessAccess), disable the guest account, review share permissions.
+NWATCH-019:
+  description: The FTP server allows anonymous logon.
+  risk: Anyone on the network can read files and possibly write them.
+  fix: Disable anonymous access.
+NWATCH-020:
+  description: FTP is reachable; logon happens in cleartext.
+  risk: Credentials and data can be intercepted.
+  fix: Switch to SFTP or FTPS, disable FTP.
+NWATCH-021:
+  description: SQL Server accepts logons from the network.
+  risk: Target for password attacks and relay (see EPA); databases are often the real target of an attack.
+  fix: Restrict access via firewall to application servers, use SQL authentication only where needed, disable sa.
+NWATCH-022:
+  description: PostgreSQL accepts logons from the network.
+  risk: Target for password attacks; databases are often the real target of an attack.
+  fix: Restrict listen_addresses and pg_hba.conf to the clients that need access; firewall.
+NWATCH-023:
+  description: SNMP v1/v2c is active (confirmed when the device answers to a community).
+  risk: Communities are sent in cleartext, there is no integrity protection.
+  fix: Switch to SNMPv3 with authentication and encryption (authPriv).
+NWATCH-024:
+  description: ARP replies are not validated on the network.
+  risk: Attackers in the segment can put themselves between systems via ARP spoofing (man in the middle).
+  fix: Enable Dynamic ARP Inspection and DHCP snooping on the switches.
+NWATCH-025:
+  description: An IIS shows the default start page.
+  risk: Reveals the web server and version; often a sign of forgotten, unmaintained services.
+  fix: Remove the default website or disable the service if it is not needed.
+NWATCH-026:
+  description: Clients look up their proxy configuration automatically via the name "wpad".
+  risk: Whoever answers for the name can serve a proxy configuration and read traffic.
+  fix: Disable automatic proxy detection via GPO or set a controlled wpad record.
+NWATCH-027:
+  description: The AD certificate authority offers Web Enrollment over HTTP with NTLM (ESC8).
+  risk: NTLM relay to the web enrollment yields a certificate, e.g. for a domain controller – domain takeover.
+  fix: Remove Web Enrollment or allow HTTPS with EPA only, and disable NTLM there.
+NWATCH-028:
+  description: IMAP is reachable without encryption.
+  risk: Credentials and e-mails can be intercepted.
+  fix: Enforce IMAPS (993) or STARTTLS only.
+NWATCH-029:
+  description: A certificate template with client authentication lets the requester choose the name (SAN) ("Supply in the request") and can be enrolled by regular users (ESC1).
+  risk: Any permitted user can issue a certificate for any user, including domain admins, and log on with it. Strong certificate mapping on the DCs does not protect against this.
+  fix: Disable "Supply in the request" in the template or require CA manager approval; limit enrollment rights to the accounts that really need the template.
+NWATCH-030:
+  description: Management interfaces (e.g. server management, switches, hypervisors, firewalls) are reachable from the network.
+  risk: Default passwords or vulnerabilities in these interfaces give direct access to infrastructure.
+  fix: Move management interfaces to a management network, restrict access via ACL.
+NWATCH-031:
+  description: Printers are directly reachable (raw printing 9100, LPD, IPP).
+  risk: Print jobs, configuration changes, theft of stored credentials (e.g. LDAP/SMTP).
+  fix: Allow direct access only from the print server, secure the web interface.
+NWATCH-032:
+  description: The RPC endpoint mapper (TCP 135) is reachable and lists RPC services.
+  risk: Makes reconnaissance easier; basis for further RPC attacks (e.g. coercion).
+  fix: Allow TCP 135 only where needed (block client-to-client via Windows Firewall).
+NWATCH-033:
+  description: The SunRPC portmapper (rpcbind, port 111) is reachable.
+  risk: Reveals RPC services such as NFS; can be abused for reflection attacks.
+  fix: Disable rpcbind if not needed, otherwise filter it.
+NWATCH-034:
+  description: Clients can reach each other directly.
+  risk: Lateral movement and spread of malware between workstations.
+  fix: Block inbound connections via Windows Firewall, client isolation in Wi-Fi / private VLANs.
+NWATCH-035:
+  description: The SSH service offers outdated algorithms (e.g. SHA1 key exchange, CBC, 3DES, DSA) or SSHv1.
+  risk: Weakened encryption; in the worst case the session can be read or manipulated.
+  fix: Harden the SSH configuration (check e.g. with ssh-audit), update the firmware.
+NWATCH-036:
+  description: Switches send spanning tree frames (BPDUs) to access ports.
+  risk: Reveals information about the switch topology (root bridge, MAC).
+  fix: Enable BPDU Guard or BPDU filter on access ports.
+NWATCH-037:
+  description: Spanning tree is not protected on access ports.
+  risk: An attacker can pose as the root bridge and redirect traffic or disrupt the network.
+  fix: Enable BPDU Guard and Root Guard. Deliberately not tested.
+NWATCH-038:
+  description: Operating system or service without vendor support (end of life).
+  risk: No more security updates – known vulnerabilities stay open.
+  fix: Replace or upgrade; until then isolate it or use extended security updates (ESU).
+NWATCH-039:
+  description: The EFSRPC interface (PetitPotam) can force a server to authenticate to an attacker.
+  risk: Combined with relay (e.g. ESC8) this leads up to domain takeover.
+  fix: Updates, an RPC filter for EFSRPC, protect relay targets (signing, EPA). Deliberately not tested.
+NWATCH-040:
+  description: The DNS server answers recursive queries.
+  risk: Can be abused for amplification attacks; usually intended on internal resolvers (DCs).
+  fix: Allow recursion for internal clients only, not reachable from outside; consider response rate limiting.
+NWATCH-041:
+  description: The domain controller does not enforce LDAP channel binding.
+  risk: NTLM relay to LDAPS remains possible (e.g. setting permissions, creating accounts).
+  fix: Set LdapEnforceChannelBinding to "Always"; check clients via event 3039 first.
+NWATCH-042:
+  description: The domain controller does not enforce LDAP signing.
+  risk: NTLM relay to LDAP is possible (e.g. setting permissions, creating accounts).
+  fix: Set the GPO "Domain controller – LDAP server signing requirements" to "Require signing"; evaluate events 2887/2889 first.
+NWATCH-043:
+  description: NTLM reflection (CVE-2025-33073) – a host can have its own authentication reflected back to it.
+  risk: Privilege escalation up to SYSTEM via SMB.
+  fix: Install the security update from June 2025 or later, enforce SMB signing.
+NWATCH-044:
+  description: Linux systems allow SSH logon with any domain account.
+  risk: Stolen domain credentials are enough to access servers.
+  fix: Restrict logon to permitted groups (AllowGroups or realm/SSSD access rules).
+NWATCH-045:
+  description: Authentication bypass in the telnetd of GNU inetutils 1.9.3–2.7 (CVE-2026-24061, CVSS 9.8, actively exploited). Other Telnet servers are not affected.
+  risk: Takeover of the device from the network.
+  fix: Disable Telnet or install the vendor update; for devices with an unknown telnetd, check product/version with the vendor.
+NWATCH-046:
+  description: Connections to SMB (TCP 445) on the internet are possible.
+  risk: Crafted links or files make clients send their NTLM hashes to external servers.
+  fix: Block outbound TCP 445 at the firewall.
+NWATCH-047:
+  description: SQL Server does not enforce Extended Protection for Authentication (EPA).
+  risk: Captured logons can be relayed to the SQL Server – access as someone else's service account.
+  fix: Force encryption and set EPA to "Required" (channel binding), provide the certificate via template/autoenrollment; check clients for compatibility first.
+NWATCH-048:
+  description: SSH allows password logon.
+  risk: Password attacks (brute force, spraying) are possible.
+  fix: Allow key-based logon only (PasswordAuthentication no), consider MFA.
+NWATCH-049:
+  description: The certificate authority accepts a freely chosen name (SAN) in every request (flag EDITF_ATTRIBUTESUBJECTALTNAME2 – ESC6) and/or does not write the requester's SID into the certificate (ESC16).
+  risk: Each on its own is mitigated by strong certificate mapping on the DCs – enforced since the Windows updates of 9 September 2025. Both together on one CA again yield a certificate for any user, including domain admins. Older DCs without these updates are vulnerable to ESC6 alone.
+  fix: Remove the flag (certutil -config <CA> -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2), re-enable the SID extension (remove OID 1.3.6.1.4.1.311.25.2 from policy\DisableExtensionList), then restart certsvc; make sure all DCs are patched to 09/2025 or later.
+NWATCH-050:
+  description: Active administrator accounts of Tier 0 (Domain, Enterprise and Schema Admins, Administrators – also via nested groups) are not members of Protected Users.
+  risk: Their credentials can be cached on clients, used with NTLM or delegated – one compromised workstation where an admin signed in can hand over the domain.
+  fix: Add Tier-0 admin accounts to Protected Users (only Kerberos with AES, no NTLM, no delegation, no cached logon); test first – service accounts and the break-glass account usually stay outside.
+NWATCH-051:
+  description: The GPOs that apply to the domain controllers allow NTLMv1 (LmCompatibilityLevel below 5, or not set = 3).
+  risk: The DCs still accept NTLMv1 from every device that sends it (legacy systems, servers and clients without a hardening GPO) – such responses can be cracked or turned into the NT hash quickly. At level 0–2 the DC itself also sends NTLMv1, then a coerced logon of the DC computer account can lead to the whole domain.
+  fix: Find NTLMv1 users first (NTLM operational log, events 4624 with "NTLM V1"), then set "Network security – LAN Manager authentication level" to "Send NTLMv2 response only. Refuse LM & NTLM" in the Default Domain Controllers Policy.

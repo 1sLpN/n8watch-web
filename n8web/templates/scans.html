@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Scans{% endblock %}
+{% block main %}
+<div class="hero">
+  <div class="eyebrow">Scans · on demand</div>
+  <h1>Scans</h1>
+  <div class="meta-row">
+    <div><span class="k">Worker</span>{% if worker_age is none %}<span class="up">never seen</span>{% elif worker_age < 30 %}<span class="down">running</span>{% else %}<span class="up">not running (last seen {{ (worker_age // 60)|int }} min ago)</span>{% endif %}</div>
+    <div><span class="k">Scope</span>{{ (scope.include or [])|join(', ') or 'unknown – run an import' }}</div>
+    <div><span class="k">Queue</span>{{ active|length }} active</div>
+    {% set sched_run = (schedule.timers or [])|selectattr('running')|list %}
+    <div><span class="k">Scheduled</span>{% if sched_run %}<span style="color:#57b8ff">{{ SCHED_LABEL[sched_run[0].name] }} running since {{ sched_run[0].since|dt('%H:%M') if sched_run[0].since else '?' }}</span>{% elif schedule.timers %}{% set nx = (schedule.timers|selectattr('next')|sort(attribute='next')|list) %}{% if nx %}next: {{ SCHED_LABEL[nx[0].name] }} {{ nx[0].next|dt('%a %d %b %H:%M') }}{% else %}none planned{% endif %}{% else %}<span class="muted">–</span>{% endif %}</div>
+    <div><span class="k">Rules</span>read-only checks · in scope only · one scan at a time</div>
+  </div>
+</div>
+{% if worker_age is none or worker_age >= 30 %}
+<div class="note">Scans are run by the worker (root). Start it with <span class="mono">sudo ./n8web.py worker</span> or as a systemd service (<span class="mono">deploy/n8web-worker.service</span>). Queued scans wait until it runs.</div>
+{% endif %}
+
+<div class="row">
+<section class="card" style="flex:1 1 380px">
+  <h2>New scan</h2>
+  {% if not ident.can('operate') %}<p class="muted small">Starting scans needs the operator role – you are {{ ident.role }}.</p>{% else %}
+  <form method="post" action="/scans" class="markform">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset><legend class="fl">Target</legend>
+      <label class="rad big"><input type="radio" name="kind" value="recheck" checked> <span><b>Hosts or networks</b><br><span class="muted small">IP, network (CIDR) or host name – one per line, at most {{ max_addr }} addresses</span></span></label>
+      {% if allow_full %}<label class="rad big"><input type="radio" name="kind" value="full"> <span><b>Whole scope</b><br><span class="muted small">a normal full run with all steps (takes about as long as the scheduled run)</span></span></label>{% endif %}
+    </fieldset>
+    <div data-recheck-only>
+    <label class="fld">Targets<textarea name="targets" rows="4" class="mono" placeholder="10.0.10.21&#10;FS-OLD&#10;10.0.30.0/24">{{ pre_t|replace(',', '\n') }}</textarea></label>
+    <fieldset><legend class="fl">Steps (hosts / networks)</legend>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 14px">
+      {% for st in steps_all %}<label class="rad"><input type="checkbox" name="step" value="{{ st }}"{{ ' checked' if st in pre_s }}> <span class="mono">{{ st }}</span></label>{% endfor %}
+      </div>
+      <span class="muted small">discovery is added automatically for networks. ldap/certipy evaluate domain-wide checks only if a domain controller is among the targets.</span>
+    </fieldset>
+    </div>
+    <label class="fld">Note (goes to the audit log)<input name="note" maxlength="300" value="{{ pre_note }}" placeholder="e.g. verify fix M01 on the file servers"></label>
+    <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn primary">Start scan</button></div>
+  </form>{% endif %}
+</section>
+
+<section class="card wide" style="flex:2 1 520px">
+  <h2>Queue</h2>
+  {% for j in active %}
+  <div class="mk" style="border-left-color:{{ '#57b8ff' if j.status == 'running' else '#566479' }}">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b class="mono">#{{ j.id }} · {{ j.status }}</b><span class="mono small muted">{{ j.created_by|person }} · {{ j.created_at|dt('%d %b %H:%M') }}</span></div>
+    <div class="mono small">{{ 'whole scope (full run)' if j.kind == 'full' else j.targets|join(', ') }}{% if j.kind != 'full' %} · {{ j.steps|join(', ') }}{% endif %}</div>
+    {% if j.note %}<div class="small muted">{{ j.note }}</div>{% endif %}
+    <pre class="cmd joblog" data-joblog="{{ j.id }}" style="max-height:260px;overflow:auto">{{ 'waiting for the worker …' if j.status == 'queued' else '…' }}</pre>
+    {% if ident.can('operate') %}<form method="post" action="/scans/{{ j.id }}/cancel" style="display:flex;justify-content:flex-end"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn small">Cancel</button></form>{% endif %}
+  </div>
+  {% else %}<div class="muted small">Nothing queued.</div>
+  {% endfor %}
+
+  <h2 style="margin-top:16px">Scheduled scans</h2>
+  {% if not schedule or not schedule.available %}
+  <div class="muted small">Not known – the worker reads the timers from systemd (worker not running, or no systemd on this machine).</div>
+  {% elif not schedule.timers %}
+  <div class="muted small">No schedule set up – scans run only by hand or from here (sudo ./setup.sh → Optional setup → schedule).</div>
+  {% else %}
+  <table class="t" style="margin-top:4px"><thead><tr><th scope="col">Scan</th><th scope="col">Now</th><th scope="col">Next</th><th scope="col">Last</th></tr></thead><tbody>
+  {% for t in schedule.timers %}
+  <tr><td>{{ SCHED_LABEL[t.name] }}{% if not t.enabled %} <span class="muted small">(disabled)</span>{% endif %}</td>
+      <td class="small">{% if t.running %}<span style="color:#57b8ff">● running since {{ t.since|dt('%H:%M') if t.since else '?' }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td class="mono small">{{ t.next|dt('%a %d %b %H:%M') if t.next else '–' }}</td>
+      <td class="mono small">{{ t.last|dt('%a %d %b %H:%M') if t.last else '–' }}</td></tr>
+  {% endfor %}
+  </tbody></table>
+  <div class="muted small" style="margin-top:4px">Scheduled scans appear under "Last scans" once they are done · state as of {{ schedule.checked|dt('%H:%M:%S') }}</div>
+  {% endif %}
+
+  {% set fj = (recent|selectattr('id', 'equalto', focus)|list) %}
+  {% if fj %}{% set j = fj[0] %}
+  <h2 style="margin-top:8px">Job #{{ j.id }} – {{ j.status }}</h2>
+  {% if j.error %}<div class="flash err">{{ j.error }}</div>{% endif %}
+  {% if j.run_id %}<div class="small"><a href="/report/{{ j.run_id }}">Open the report of this scan →</a></div>{% endif %}
+  <pre class="cmd joblog" data-joblog="{{ j.id }}" data-done="1" style="max-height:320px;overflow:auto">…</pre>
+  {% endif %}
+</section>
+</div>
+
+<h2 class="sec">Last scans</h2>
+{% set real_skips = skipped|dictsort|rejectattr('1', 'equalto', 'no findings (run aborted?)')|list %}
+{% if real_skips %}
+<div class="cardx warn" role="status" style="margin:0 0 12px;padding:8px 12px"><b>{{ real_skips|length }} run folder{{ 's' if real_skips|length != 1 }} could not be imported</b> – newer runs are imported anyway. {% for k, v in real_skips[:5] %}<br><span class="mono small">{{ k }}</span> <span class="small muted">{{ v }}</span>{% endfor %}{% if real_skips|length > 5 %}<br><span class="small muted">… and {{ real_skips|length - 5 }} more (journal of n8web-worker)</span>{% endif %}</div>
+{% endif %}
+{% if last_import %}<p class="small muted" style="margin:-4px 0 10px">Runs imported automatically by the worker · last check {{ last_import|dt('%d %b %H:%M:%S') }}</p>{% endif %}
+<section class="card" style="padding:0"><div class="scroll"><table class="t ht1" style="min-width:1040px;table-layout:fixed">
+<thead><tr><th scope="col" style="width:13%">Started</th><th scope="col" style="width:9%">Type</th><th scope="col" style="width:20%">Targets · steps</th><th scope="col" style="width:9%">By</th><th scope="col" style="width:7%" class="num">Reached</th><th scope="col" style="width:30%">Effect on the current state</th><th scope="col" style="width:12%">Report</th></tr></thead>
+<tbody>
+{% for r in runs %}
+<tr>
+  <td class="mono small">{{ r.started|dt('%d %b %H:%M') }}</td>
+  <td style="color:{{ '#57b8ff' if r.profile == 'test' else 'var(--ink)' }}">{{ 're-check' if r.profile == 'test' else r.profile }}</td>
+  <td class="mono small" title="{{ r.targets|join(', ') }} · {{ r.steps|join(', ') }}">{{ r.targets|join(', ') if r.targets else 'whole scope' }}{% if r.profile == 'test' %} · {{ r.steps|join(',') }}{% endif %}</td>
+  <td class="small">{{ r.job.created_by|person if r.job else 'schedule' }}</td>
+  <td class="num">{{ r.reached }}</td>
+  <td class="small" title="{% if r.effect %}{% for c in r.effect.changes %}{{ c.dev }} {{ c.fid }} {{ c.kind }}; {% endfor %}{% endif %}">
+    {% if r.effect %}
+      {% set fx = r.effect.changes|selectattr('kind', 'equalto', 'fixed')|list %}{% set nw = r.effect.changes|selectattr('kind', 'equalto', 'new')|list %}{% set so = r.effect.changes|selectattr('kind', 'equalto', 'still open')|list %}
+      {% if fx %}<span class="down">{{ fx|length }} fixed</span> ({% for c in fx[:3] %}{{ c.dev }} {{ c.fid[-3:] }}{{ ', ' if not loop.last }}{% endfor %}{{ ' …' if fx|length > 3 }}) {% endif %}
+      {% if so %}<span class="muted">· {{ so|length }} still open</span> {% endif %}{% if nw %}<span class="up">· {{ nw|length }} new</span> {% endif %}
+      {% if r.effect.unreachable %}<span style="color:#ff9d3c">· {{ r.effect.unreachable|length }} unreachable</span>{% endif %}
+      {% if not r.effect.changes and not r.effect.unreachable %}<span class="muted">no change</span>{% endif %}
+    {% elif r.profile == 'test' %}<span class="muted">superseded by a later full run</span>
+    {% else %}<span class="muted">full run · exposure <span class="band-{{ r.band }}">{{ r.exposure }}</span></span>{% endif %}
+  </td>
+  <td><a href="/report/{{ r.id }}" class="small">open →</a></td>
+</tr>
+{% else %}<tr><td colspan="7" class="muted">No runs imported yet.</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+
+{% if recent %}
+<h2 class="sec">Finished jobs</h2>
+<section class="card" style="padding:0"><div class="scroll"><table class="t ht1" style="min-width:900px;table-layout:fixed">
+<thead><tr><th scope="col" style="width:7%">Job</th><th scope="col" style="width:13%">Requested</th><th scope="col" style="width:10%">By</th><th scope="col" style="width:30%">Targets · steps</th><th scope="col" style="width:12%">Status</th><th scope="col" style="width:28%">Result</th></tr></thead>
+<tbody>
+{% for j in recent %}
+<tr><td class="mono"><a href="/scans?job={{ j.id }}">#{{ j.id }}</a></td><td class="mono small">{{ j.created_at|dt('%d %b %H:%M') }}</td><td class="small">{{ j.created_by|person }}</td>
+<td class="mono small" title="{{ j.targets|join(', ') }}">{{ 'whole scope' if j.kind == 'full' else j.targets|join(', ') }}{% if j.kind != 'full' %} · {{ j.steps|join(',') }}{% endif %}</td>
+<td class="mono small" style="color:{{ {'done': '#56e0bf', 'failed': '#ff465a', 'rejected': '#ff465a', 'cancelled': '#ff9d3c'}.get(j.status, 'var(--muted)') }}">{{ j.status }}</td>
+<td class="small">{% if j.run_id %}<a href="/report/{{ j.run_id }}">{{ j.run_id }}</a>{% endif %}{% if j.error %} <span class="muted">{{ j.error }}</span>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+{% endif %}
+{% endblock %}

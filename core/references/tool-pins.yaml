@@ -1,0 +1,24 @@
+# Pinned external tools – install.sh installs exactly these, `n8watch.py inventory` checks the installed state.
+# Update deliberately: change the values, run tests/security_test.py and the integration tests, commit.
+relayinformer:
+  repo: https://github.com/zyn3rgy/RelayInformer
+  commit: 9a33cfdcbaf2f25b80e53fecf37ce221ffca641d
+  tree: 9d5acd76ed6620aa5fa4d853a34ad6c0067adec6          # git tree of that commit – checked after checkout
+  files:                                                  # sha256 of the lock and project file at that commit
+    Python/uv.lock: e1faf1983649b8a158642e1d5cb5c5f4afa57de67ad11245f0aa1c5c11905abf
+    Python/pyproject.toml: db030a83756beda4d162dd12d6a002d8e3880b525d7e9a60fc2df101d95dd82d
+uv:                                                       # builds RelayInformer's environment (hashes from uv.lock)
+  version: 0.9.5
+  sha256:
+    x86_64: 6507bbbcd788553ec4ad5a96fa19364dc0f58b023e31d79868773559a83ec181
+    aarch64: 48a3542835d37882ff57d1ff91b757085525d98756712fa61cf9941d3dda8ebf
+apt:                                                      # from the Kali/Debian archive (signed repository metadata)
+  - nmap
+  - netexec
+  - certipy-ad
+  - onesixtyone
+  - smbclient
+  - python3-impacket
+  - python3-ldap3
+  - python3-yaml
+  - python3

@@ -1,0 +1,272 @@
+# n8watch – mitigation catalogue
+# One mitigation often fixes several findings. The report shows it in the detail panel, tab "Fix".
+# Fields: title, where (system/place of the change), effort (low|medium|high), findings,
+#         before (check before you start), steps, check (command to verify).
+# The planning status (planned/in progress/accepted …) is NOT kept here but in /etc/n8watch/mitigations.yaml.
+
+M01:
+  title: Harden SMB – enforce signing, remove SMBv1
+  where: GPO (all servers and clients)
+  effort: medium
+  findings: [NWATCH-001, NWATCH-002]
+  before: >-
+    Audit SMBv1 usage (Set-SmbServerConfiguration -AuditSmb1Access $true, event 3000 in the log
+    Microsoft-Windows-SMBServer/Audit). Identify old scanners/NAS/multifunction devices that cannot sign beforehand.
+  steps:
+    - "GPO: Computer Configuration › Windows Settings › Security Settings › Local Policies › Security Options › \"Microsoft network server: Digitally sign communications (always)\" = Enabled"
+    - "Same for \"Microsoft network client: Digitally sign communications (always)\""
+    - "Remove SMBv1: Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol (or via GPO/Intune)"
+  check: "Get-SmbServerConfiguration | Select RequireSecuritySignature, EnableSMB1Protocol"
+
+M02:
+  title: Disable broadcast/multicast name resolution (NetBIOS, LLMNR, mDNS)
+  where: GPO + DHCP server
+  effort: low
+  findings: [NWATCH-004, NWATCH-005, NWATCH-006, NWATCH-007]
+  before: >-
+    Who still asks via broadcast? The n8watch step "listen" and the "Devices" tab of NWATCH-005/006 show senders and
+    requested names – create missing DNS records first. Check legacy devices/applications that use NetBIOS names.
+  steps:
+    - "LLMNR: GPO Computer Configuration › Administrative Templates › Network › DNS Client › \"Turn off multicast name resolution\" = Enabled"
+    - "NetBIOS over TCP/IP: DHCP option 001 \"Microsoft Disable Netbios Option\" = 0x2 (vendor class Microsoft Windows 2000 Options); static adapters via registry NetbiosOptions = 2"
+    - "mDNS: registry HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters › EnableMDNS = 0 (DWORD) via GPO preference"
+  check: "Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' | Select Description, TcpipNetbiosOptions   # 2 = off"
+
+M03:
+  title: Block client-to-client connections with Windows Firewall
+  where: GPO (Windows Defender Firewall, domain profile)
+  effort: medium
+  findings: [NWATCH-032, NWATCH-034]
+  before: >-
+    Which systems must actively reach clients (helpdesk remote support, software deployment, inventory, monitoring)?
+    Define their source networks as exceptions. Test in a pilot OU first.
+  steps:
+    - "GPO Windows Defender Firewall: domain profile › Inbound connections = Block"
+    - "Allow inbound rules for 135, 445, 3389, 5985/5986 only from admin/server networks"
+    - "Apply local firewall rules = No (stops programs from opening their own exceptions)"
+  check: "Get-NetFirewallProfile | Select Name, Enabled, DefaultInboundAction   # n8watch from a client VLAN: NWATCH-034"
+
+M04:
+  title: Restrict queries for logged-on users (NetSessionEnum, remote registry)
+  where: Servers (registry, distributed via GPO)
+  effort: low
+  findings: [NWATCH-009]
+  before: "Identify monitoring/inventory tools that query sessions."
+  steps:
+    - "Restrict the permission on HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity › SrvsvcSessionInfo to Administrators/Server Operators (NetCease script)"
+    - "Restart the \"Server\" service or reboot"
+    - "Remote registry: restrict access to HKEY_USERS – disable the \"Remote Registry\" service on servers where no monitoring/inventory needs it, or limit winreg access (HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurePipeServers\\winreg) to admins"
+  check: "n8watch run --only smb --target <server>  → NWATCH-009 no finding"
+
+M05:
+  title: Push back NTLM and close the reflection flaw
+  where: GPO domain/DCs, patch management
+  effort: high
+  findings: [NWATCH-008, NWATCH-043, NWATCH-051]
+  before: >-
+    Audit NTLM usage first: "Network security: Restrict NTLM: Audit NTLM authentication in this domain"
+    = Enable all; send events 8001–8004 (Microsoft-Windows-NTLM/Operational) to the SIEM for a few weeks.
+  steps:
+    - "Install security updates from June 2025 or later (CVE-2025-33073, NTLM reflection)"
+    - "\"Network security: LAN Manager authentication level\" = Send NTLMv2 response only. Refuse LM & NTLM"
+    - "Move the NTLM users you found to Kerberos, then restrict NTLM step by step with an exception list"
+  check: "Event Viewer Microsoft-Windows-NTLM/Operational; Get-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa LmCompatibilityLevel   # 5"
+
+M06:
+  title: Enforce LDAP signing and channel binding
+  where: Domain controllers (GPO Default Domain Controllers Policy)
+  effort: medium
+  findings: [NWATCH-041, NWATCH-042]
+  before: >-
+    Set the diagnostics value "16 LDAP Interface Events" = 2 and evaluate events 2889 (unsigned binds) and 3039 (no channel binding);
+    move affected applications (scanners, Linux, appliances) beforehand.
+  steps:
+    - "GPO \"Domain controller: LDAP server signing requirements\" = Require signing"
+    - "Registry HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters › LdapEnforceChannelBinding = 2"
+  check: "nxc ldap <DC-IP>   → banner shows (signing:Enforced) (channel binding:Always)"
+
+M07:
+  title: Rotate the krbtgt password
+  where: Domain (once, then regularly)
+  effort: low
+  findings: [NWATCH-011]
+  before: "AD replication is healthy (repadmin /replsummary). Wait at least the maximum ticket lifetime (default 10 h) between the two resets."
+  steps:
+    - "Run Microsoft's New-KrbtgtKeys.ps1 in simulation mode, then reset 1"
+    - "After replication and ≥ 10 h: reset 2"
+    - "Add a half-yearly repetition to the operations calendar"
+  check: "Get-ADUser krbtgt -Properties PasswordLastSet | Select PasswordLastSet"
+
+M08:
+  title: Harden AD accounts – machine account quota, service accounts, delegation
+  where: Active Directory
+  effort: medium
+  findings: [NWATCH-012, NWATCH-013, NWATCH-014, NWATCH-050]
+  before: "Who creates computer accounts today (domain join by users?) – delegate that right to specific groups."
+  steps:
+    - "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'='0'}"
+    - "Move service accounts with SPNs to gMSA or use random passwords of ≥ 25 characters; msDS-SupportedEncryptionTypes = 0x18 (AES only)"
+    - "Replace unconstrained delegation with constrained delegation/RBCD; admin accounts \"Account is sensitive and cannot be delegated\" or group Protected Users"
+    - "Tier-0 admin accounts into Protected Users (Add-ADGroupMember 'Protected Users' -Members <admin>) – one account first, then the rest; service accounts and the break-glass account stay outside"
+  check: "Get-ADDomain | Select -Expand 'ms-DS-MachineAccountQuota'; Get-ADComputer -Filter {TrustedForDelegation -eq $true}"
+
+M09:
+  title: Secure AD Certificate Services and contain coercion
+  where: Certificate authority, DCs
+  effort: medium
+  findings: [NWATCH-027, NWATCH-029, NWATCH-039, NWATCH-049]
+  before: "Run certipy find -vulnerable -stdout as an inventory; check who really uses Web Enrollment (certsrv)."
+  steps:
+    - "Remove Web Enrollment or allow HTTPS only with EPA = Required, disable NTLM in the IIS authentication (ESC8)"
+    - "Templates with \"Supply in the request\" (ENROLLEE_SUPPLIES_SUBJECT): remove the option or require CA manager approval, narrow down enrollment rights (ESC1)"
+    - "Remove the CA flag: certutil -config <CA> -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2; for ESC16 re-enable the SID extension (remove OID 1.3.6.1.4.1.311.25.2 from policy\\DisableExtensionList); then net stop certsvc && net start certsvc (ESC6/ESC16)"
+    - "Check the patch level of all DCs: updates from 9 September 2025 enforce strong certificate mapping permanently (KB5014754)"
+    - "PetitPotam: current updates; RPC filter for EFSRPC (netsh rpc filter, UUID c681d488-d850-11d0-8c52-00c04fd90f7e) on DCs/CA"
+  check: "certipy find -u <user> -p <pw> -dc-ip <DC> -vulnerable -stdout"
+
+M10:
+  title: Switch hardening – ARP and spanning tree protection
+  where: Access switches
+  effort: medium
+  findings: [NWATCH-024, NWATCH-036, NWATCH-037]
+  before: "Define trusted ports (uplinks, DHCP servers); devices with static IPs need ARP ACLs or bindings."
+  steps:
+    - "Enable DHCP snooping per client VLAN, uplinks as trusted"
+    - "Enable Dynamic ARP Inspection on the same VLANs"
+    - "BPDU Guard on all access ports (PortFast/edge), Root Guard on ports facing the access layer"
+  check: "Review the switch configuration (e.g. Cisco: show ip arp inspection, show spanning-tree summary) – vendor-specific"
+
+M11:
+  title: Block outbound SMB to the internet
+  where: Firewall
+  effort: low
+  findings: [NWATCH-046]
+  before: "Does anyone use SMB to external services (e.g. Azure Files over 445)? Then add a targeted exception with the destination address."
+  steps:
+    - "Policy LAN → WAN: deny TCP 445 and 139 (before the general allow rule)"
+  check: "Test-NetConnection portquiz.net -Port 445   → TcpTestSucceeded : False"
+
+M12:
+  title: Replace cleartext services (Telnet, FTP, IMAP)
+  where: Affected devices/servers
+  effort: medium
+  findings: [NWATCH-015, NWATCH-020, NWATCH-028, NWATCH-045]
+  before: "The \"Devices\" tab lists the hosts; for embedded devices (phones, printers, UPS) check the vendor options."
+  steps:
+    - "Disable Telnet, manage via SSH/HTTPS; if Telnet is unavoidable: firmware update against CVE-2026-24061 and ACL access from the management network only"
+    - "Replace FTP with SFTP or FTPS"
+    - "Enforce IMAP only via 993 (IMAPS) or STARTTLS"
+  check: "n8watch run --only tcp --target <host>"
+
+M13:
+  title: Harden SNMP
+  where: Network and embedded devices
+  effort: medium
+  findings: [NWATCH-016, NWATCH-023]
+  before: "Prepare the monitoring systems for SNMPv3."
+  steps:
+    - "Set up SNMPv3 with authPriv (SHA/AES), disable v1/v2c"
+    - "Where v2c has to stay: replace default communities, restrict access via ACL to the monitoring, read-only"
+  check: "onesixtyone -c <list> <host>  → no answer"
+
+M14:
+  title: Enforce MSSQL Extended Protection (EPA)
+  where: SQL Server Configuration Manager
+  effort: medium
+  findings: [NWATCH-047]
+  before: "Check that clients use current (EPA-capable) drivers; provide a certificate with the matching FQDN via template/autoenrollment."
+  steps:
+    - "Protocols for <instance> › Properties: \"Force Encryption\" = Yes, assign the certificate"
+    - "\"Extended Protection\" = Required; restart the service"
+  check: "n8watch run --only mssql --target <sql-host>  → NWATCH-047 no finding"
+
+M15:
+  title: Restrict database access from the network
+  where: Database servers, firewall
+  effort: medium
+  findings: [NWATCH-017, NWATCH-021, NWATCH-022]
+  before: "Which application servers/clients access the database? (firewall logs / communication matrix)"
+  steps:
+    - "Disable SQL Server Browser where fixed ports are used; filter UDP 1434"
+    - "Windows Firewall on the DB server: 1433/5432 only from permitted source networks"
+    - "PostgreSQL: restrict listen_addresses and pg_hba.conf to the clients that need access"
+  check: "Test-NetConnection <db-host> -Port 1433 from a client network → False"
+
+M16:
+  title: Reduce the attack surface – management interfaces and unneeded services
+  where: Affected devices, network segmentation
+  effort: medium
+  findings: [NWATCH-025, NWATCH-030, NWATCH-031, NWATCH-033, NWATCH-040]
+  before: "Go through the \"Devices\" tab of each finding and decide per service: disable, restrict or consciously accept."
+  steps:
+    - "Move management interfaces (iLO/iDRAC/AMT, switches, hypervisors, UPS) to the management network, access from admin systems only"
+    - "Remove IIS default pages or uninstall unused IIS roles"
+    - "Printers: allow direct printing (9100/515/631) only from the print server"
+    - "Disable rpcbind where no NFS is needed; DNS recursion for internal clients only"
+  check: "n8watch run --only tcp --target <host>"
+
+M17:
+  title: RDP only with Network Level Authentication
+  where: GPO
+  effort: low
+  findings: [NWATCH-003]
+  before: "Identify old RDP clients/thin clients without CredSSP."
+  steps:
+    - "GPO Computer Configuration › Administrative Templates › Windows Components › Remote Desktop Services › Remote Desktop Session Host › Security › \"Require user authentication for remote connections by using Network Level Authentication\" = Enabled"
+  check: "(Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting).UserAuthenticationRequired   # 1"
+
+M18:
+  title: Prevent anonymous access (SMB null session, anonymous FTP)
+  where: GPO, FTP server
+  effort: low
+  findings: [NWATCH-018, NWATCH-019]
+  before: "Inventory shares with Everyone/Guest permissions."
+  steps:
+    - "Security options: \"Do not allow anonymous enumeration of SAM accounts and shares\" = Enabled; \"Restrict anonymous access to Named Pipes and Shares\" = Enabled; guest account disabled"
+    - "FTP: disable anonymous access"
+  check: "nxc smb <host> -u '' -p '' --shares  → STATUS_ACCESS_DENIED"
+
+M19:
+  title: Harden SSH
+  where: Linux servers, appliances
+  effort: low
+  findings: [NWATCH-035, NWATCH-044, NWATCH-048]
+  before: "Are keys distributed to all admins? Settle emergency access before disabling password logon."
+  steps:
+    - "sshd_config: PasswordAuthentication no, PermitRootLogin no/prohibit-password"
+    - "Remove outdated algorithms (KexAlgorithms/Ciphers/MACs without SHA1, CBC, 3DES); check with ssh-audit"
+    - "Restrict domain logon to groups: AllowGroups or SSSD simple_allow_groups / realm permit -g"
+  check: "ssh-audit <host>; nmap -p22 --script ssh-auth-methods <host>"
+
+M20:
+  title: Keep operating systems and services in support
+  where: Patch/lifecycle management
+  effort: high
+  findings: [NWATCH-038]
+  before: "The \"Devices\" tab lists systems without support, including AD accounts with an outdated OS."
+  steps:
+    - "Plan the replacement (Windows 10 22H2 → Windows 11, Server 2012/2016 → current version)"
+    - "Until then: buy ESU or isolate the system"
+  check: "Get-ADComputer -Filter * -Properties OperatingSystem,OperatingSystemVersion | Group OperatingSystem"
+
+M21:
+  title: Control WPAD
+  where: GPO, DNS
+  effort: low
+  findings: [NWATCH-026]
+  before: "Is a proxy via PAC file needed? Then set the PAC URL explicitly via GPO."
+  steps:
+    - "GPO/Intune: disable automatic proxy detection (WinHTTP auto-proxy, \"Automatically detect settings\")"
+    - "DNS: keep wpad in the GlobalQueryBlockList or set a controlled record"
+  check: "dnscmd /info /globalqueryblocklist; Resolve-DnsName wpad"
+
+M22:
+  title: Detect user enumeration and password spraying
+  where: Domain, SIEM
+  effort: low
+  findings: [NWATCH-010]
+  before: "Review the account lockout policy and fine-grained password policies."
+  steps:
+    - "Set an account lockout threshold (e.g. 10 attempts / 15 min)"
+    - "SIEM rule for bursts of 4768 (failure code 0x6) and 4771 from one source"
+  check: "Get-ADDefaultDomainPasswordPolicy | Select LockoutThreshold, LockoutDuration"

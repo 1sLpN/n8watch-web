@@ -1,0 +1,3 @@
+[13:04:10] INFO     Testing EPA enforcement level for MSSQL service at 10.73.0.8 on port 1433 as corp.local/svc-n8watch
+[13:04:10] INFO     Server requires encryption (TDS_ENCRYPT_REQ)
+[13:04:11] ERROR    Prereq check failed, check credentials and try again

@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<nmaprun><host><status state="up"/><address addr="10.70.0.20" addrtype="ipv4"/>
+<ports><port protocol="udp" portid="1434"><state state="open"/><service name="ms-sql-m"/></port></ports>
+<hostscript><script id="ms-sql-info" output="&#xa;  10.70.0.20\SQLPROD: &#xa;    Instance name: SQLPROD&#xa;    Version: &#xa;      name: Microsoft SQL Server 2019 RTM&#xa;    TCP port: 50211&#xa;    Named pipe: \\10.70.0.20\pipe\MSSQL$SQLPROD\sql\query&#xa;    Clustered: false"/></hostscript></host></nmaprun>

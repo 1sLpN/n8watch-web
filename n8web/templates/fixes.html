@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "macros.html" import pill %}
+{% block title %}Fixes{% endblock %}
+{% block main %}
+<div><div class="eyebrow">Fixes</div><h1>Mitigations</h1>
+<div class="muted small">From the n8watch mitigation catalogue; planning status from mitigations.yaml at the last import. Sorted by open findings and affected entries.</div></div>
+{% for m in items %}
+<section class="card" id="{{ m.id }}">
+  <div class="head"><div><span class="mono muted small">{{ m.id }}</span><h2 style="font-size:17px">{{ m.title }}</h2>
+  <div class="muted small">{{ m.where }} · effort {{ m.effort }}{% if m.n_open %} · {{ m.n_open }} findings open, {{ m.n_hosts }} entries{% else %} · nothing open{% endif %}</div></div>
+  {% if m.st.status %}<div class="small"><span class="pill">{{ m.st.status|replace('_', ' ') }}</span>{% if m.st.owner %} {{ m.st.owner }}{% endif %}{% if m.st.due %} · due {{ m.st.due }}{% endif %}</div>{% endif %}</div>
+  <div class="tags">{% for f in m.fl %}<a class="tag" href="/findings/{{ f.fid }}" title="{{ f.title }}">{{ f.fid }} · {{ f.status|status }}{% if f.n_affected %} · {{ f.n_affected }}{% endif %}</a>{% endfor %}</div>
+  <details><summary class="small" style="cursor:pointer;color:var(--accent)">Steps and check</summary>
+    {% if m.before %}<p class="small"><b>Before you start:</b> {{ m.before }}</p>{% endif %}
+    {% if m.steps %}<ol class="small">{% for s in m.steps %}<li>{{ s }}</li>{% endfor %}</ol>{% endif %}
+    {% if m.check %}<pre class="cmd">{{ m.check }}</pre>{% endif %}
+    {% if m.st.note %}<p class="small muted">Note: {{ m.st.note }}</p>{% endif %}
+  </details>
+</section>
+{% endfor %}
+{% endblock %}

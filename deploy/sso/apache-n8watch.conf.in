@@ -1,0 +1,106 @@
+# n8watch-web – TLS and (optionally) Microsoft Entra ID sign-in (mod_auth_openidc) in front of the console.
+# Written by deploy/install-sso.sh – changes here are overwritten on the next run.
+#
+#   browser ──HTTPS 443──> Apache (TLS; Entra session if configured) ──> console 127.0.0.1:8088
+#   (sign-in page, local accounts, verifies the Entra ID token itself, roles)
+
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+
+# port 80: only a redirect to HTTPS
+<VirtualHost *:80>
+    ServerName @HOST@
+    Redirect permanent / https://@HOST@/
+</VirtualHost>
+
+# HTTPS for any other name (IP, foreign Host header): refuse. First *:443 vhost = default.
+<VirtualHost *:443>
+    ServerName n8watch-default.invalid
+    SSLEngine on
+    SSLCertificateFile    /etc/n8watch-web/tls/n8watch.pem
+    SSLCertificateKeyFile /etc/n8watch-web/tls/n8watch.key
+    <Location />
+        Require all denied
+    </Location>
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName @HOST@
+    SSLEngine on
+    SSLStrictSNIVHostCheck on
+    SSLCertificateFile    /etc/n8watch-web/tls/n8watch.pem
+    SSLCertificateKeyFile /etc/n8watch-web/tls/n8watch.key
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    SSLHonorCipherOrder off
+    SSLSessionTickets off
+    Header always set Strict-Transport-Security "max-age=31536000"
+    LimitRequestBody 524288
+
+    #@ENTRA{
+    # ── Entra ID (OpenID Connect, authorization code + PKCE, client secret) ──
+    # Entra v2 endpoints of the tenant, fixed (no metadata download, no UserInfo call to graph.microsoft.com –
+    # the ID token has everything; outbound only to login.microsoftonline.com)
+    OIDCProviderIssuer                https://login.microsoftonline.com/@TENANT@/v2.0
+    OIDCProviderAuthorizationEndpoint https://login.microsoftonline.com/@TENANT@/oauth2/v2.0/authorize
+    OIDCProviderTokenEndpoint         https://login.microsoftonline.com/@TENANT@/oauth2/v2.0/token
+    OIDCProviderJwksUri               https://login.microsoftonline.com/@TENANT@/discovery/v2.0/keys
+    OIDCProviderEndSessionEndpoint    https://login.microsoftonline.com/@TENANT@/oauth2/v2.0/logout
+    OIDCClientID @CLIENT@
+    # OIDCClientSecret + OIDCCryptoPassphrase: root-only file, read by Apache as root at start
+    Include /etc/n8watch-web/sso/oidc-secrets.conf
+    OIDCProviderTokenEndpointAuth client_secret_post
+    OIDCRedirectURI https://@HOST@/oauth2/callback
+    OIDCResponseType code
+    OIDCPKCEMethod S256
+    OIDCScope "openid email profile"
+    OIDCRemoteUserClaim preferred_username
+    # session ends with the ID token (about 1 h); Entra then signs in again silently while its own session lasts
+    OIDCSessionMaxDuration 0
+    OIDCSessionInactivityTimeout 3600
+    OIDCSessionType server-cache
+    OIDCCookieSameSite On
+    OIDCCookieHTTPOnly On
+    OIDCStateMaxNumberOfCookies 7 true
+    OIDCCacheShmEntrySizeMax 65536
+    # ID token to the console as "Authorization: Bearer"; no claim headers to the backend
+    OIDCPassIDTokenAs serialized
+    OIDCPassClaimsAs environment
+    OIDCDefaultLoggedOutURL https://@HOST@/
+    #@ENTRA}
+
+    # Every page: whoever has a Microsoft session gets the ID token passed on; everyone else is let through
+    # WITHOUT one, and the console shows its sign-in page (Microsoft button and/or local accounts).
+    # A client-sent Authorization header never reaches the console.
+    <Location />
+        #@ENTRA{
+        AuthType openid-connect
+        OIDCUnAuthAction pass
+        Require valid-user
+        #@ENTRA}
+        RequestHeader unset Authorization
+        #@ENTRA{
+        RequestHeader set Authorization "Bearer %{OIDC_id_token}e" env=OIDC_id_token
+        #@ENTRA}
+        RequestHeader set X-Forwarded-Proto https
+    </Location>
+    #@ENTRA{
+
+    # "Sign in with Microsoft": this path starts the Entra sign-in; only users with an n8watch app role get through.
+    <Location /oauth2/login>
+        AuthType openid-connect
+        OIDCUnAuthAction auth
+        <RequireAny>
+            Require claim roles:n8watch.viewer
+            Require claim roles:n8watch.analyst
+            Require claim roles:n8watch.operator
+        </RequireAny>
+    </Location>
+    #@ENTRA}
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    ProxyPass        / http://127.0.0.1:8088/
+    ProxyPassReverse / http://127.0.0.1:8088/
+</VirtualHost>
+

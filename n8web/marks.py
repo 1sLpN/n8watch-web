@@ -1,0 +1,251 @@
+"""Marks (reviewed / accepted risk) and the audit log.
+
+Scope of a mark:  finding on one device (fid, device) · finding on all devices (fid, '*') · all findings of a device ('*', device)
+Effect:           reviewed = false positive / not exploitable -> the entry counts 0 points (hidden from the score)
+                  accepted = known risk, still counted, but shown as accepted until it expires
+                  expired or revoked marks have no effect – the entry is open again.
+Every change writes an audit entry (database + one JSON line in audit_log for the SIEM).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+KINDS = ("reviewed", "accepted")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class MarkError(ValueError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def today() -> str:
+    return date.today().isoformat()
+
+
+# created_by / owner stay the stable ID (Entra: tenant + object ID); by_name / owner_name are the display names
+_SEL = ("SELECT m.*, ib.display AS by_name, io.display AS owner_name FROM marks m "
+        "LEFT JOIN identities ib ON ib.uid = m.created_by LEFT JOIN identities io ON io.uid = m.owner ")
+
+
+def active(con, day: str | None = None) -> list[dict]:
+    day = day or today()
+    return [dict(r) for r in con.execute(
+        _SEL + "WHERE m.revoked_at IS NULL AND (m.expires IS NULL OR m.expires='' OR m.expires>=?) ORDER BY m.id", (day,))]
+
+
+def expired(con, day: str | None = None) -> list[dict]:
+    day = day or today()
+    return [dict(r) for r in con.execute(
+        _SEL + "WHERE m.revoked_at IS NULL AND m.expires IS NOT NULL AND m.expires<>'' AND m.expires<? ORDER BY m.expires",
+        (day,))]
+
+
+def finder(marks: list[dict]):
+    """-> find(fid, device) returning the most specific active mark or None."""
+    exact, per_f, per_d = {}, {}, {}
+    for m in marks:
+        if m["fid"] != "*" and m["device"] != "*":
+            exact.setdefault((m["fid"], m["device"]), m)
+        elif m["device"] == "*":
+            per_f.setdefault(m["fid"], m)
+        else:
+            per_d.setdefault(m["device"], m)
+
+    def find(fid: str, device: str):
+        return exact.get((fid, device)) or per_f.get(fid) or per_d.get(device)
+    return find
+
+
+def label(m: dict) -> str:
+    who = m.get("by_name") or m.get("created_by") or "?"
+    if m["kind"] == "reviewed":
+        return f"reviewed by {who}: {m['reason']}"
+    return f"accepted until {m.get('expires')} ({m.get('owner_name') or m.get('owner') or who}): {m['reason']}"
+
+
+def _names_short(xs: list[str], n: int = 6) -> str:
+    return ", ".join(xs[:n]) + (f" +{len(xs) - n}" if len(xs) > n else "")
+
+
+def compact(lines: list[str]) -> list[str]:
+    """Group per-host notes for display: one line per mark and one per re-check run instead of one per host.
+    "✓ WS-1 reviewed by a: x" ×28      -> "✓ reviewed by a: x – 28 hosts: WS-1, WS-2, … +22"
+    "16 Dec 12:10 · rid: WS-1 fixed"   -> "16 Dec 12:10 · rid: 2 fixed (WS-1, WS-2) · 4 still open (…)" """
+    import re
+    marks: dict = {}
+    runs: dict = {}
+    carried: dict = {}
+    other: list = []
+    for t in lines:
+        m = re.match(r"^([✓⚑]) (\S+) (.+)$", t)
+        if m and not t.startswith("✓ reviewed by") and not t.startswith("✓ accepted"):
+            marks.setdefault((m.group(1), m.group(3)), []).append(m.group(2))
+            continue
+        m = re.match(r"^(.+? · \S+): (\S+) (fixed|new|still open)$", t)
+        if m:
+            runs.setdefault(m.group(1), {}).setdefault(m.group(3), []).append(m.group(2))
+            continue
+        m = re.match(r"^([◌◐]) (\S+) (not (?:seen since|verified in) .+)$", t)
+        if m:
+            carried.setdefault((m.group(1), m.group(3)), []).append(m.group(2))
+            continue
+        other.append(t)
+    out = list(other)
+    for head, kinds in runs.items():
+        out.append(head + ": " + " · ".join(f"{len(v)} {k} ({_names_short(v, 4)})"
+                                            for k in ("fixed", "still open", "new") if (v := kinds.get(k))))
+    for (sym, lab), hosts in marks.items():
+        out.append(f"{sym} {lab} – {len(hosts)} host{'s' if len(hosts) > 1 else ''}: {_names_short(hosts)}")
+    for (sym, lab), hosts in carried.items():
+        out.append(f"{sym} {len(hosts)} host{'s' if len(hosts) > 1 else ''} {lab}: {_names_short(hosts)}")
+    return out
+
+
+def apply(data: dict, marks: list[dict], ckey: dict | None = None) -> tuple[dict, dict, dict]:
+    """Effective state: reviewed entries removed (0 points), accepted ones kept.
+    -> (data copy, notes {fid: [text]}, counts {"reviewed": n, "accepted": n})"""
+    import copy
+    import changes  # n8watch
+    if not marks:
+        return data, {}, {"reviewed": 0, "accepted": 0}
+    find = finder(marks)
+    names = changes._names(data)
+    out = copy.copy(data)
+    out["findings"] = []
+    notes: dict = {}
+    cnt = {"reviewed": 0, "accepted": 0}
+    for f in data.get("findings", []):
+        if f.get("status") not in ("OPEN", "REVIEW", "INFO") or not f.get("affected"):
+            m = find(f["id"], "*") if f.get("status") in ("OPEN", "REVIEW") else None
+            if m and m["kind"] == "reviewed" and m["device"] == "*":
+                notes.setdefault(f["id"], []).append("✓ " + label(m))
+                cnt["reviewed"] += 1
+                f = dict(f, status="INFO")
+            out["findings"].append(f)
+            continue
+        keep = []
+        for e in f["affected"]:
+            k = (ckey or {}).get((f["id"], e)) or changes._key(e, names)
+            m = find(f["id"], "*" if k.startswith("x:") else k)
+            if m and m["kind"] == "reviewed":
+                cnt["reviewed"] += 1
+                notes.setdefault(f["id"], []).append(f"✓ {k.split(':', 1)[1]} {label(m)}")
+                continue
+            if m and m["kind"] == "accepted":
+                cnt["accepted"] += 1
+                notes.setdefault(f["id"], []).append(f"⚑ {k.split(':', 1)[1]} {label(m)}")
+            keep.append(e)
+        nf = dict(f, affected=keep)
+        if not keep and f["status"] in ("OPEN", "REVIEW"):
+            nf["status"] = "INFO"                       # everything reviewed: no points, but not "no finding"
+        out["findings"].append(nf)
+    return out, notes, cnt
+
+
+# ---- writing ---------------------------------------------------------------------------------------
+def audit(con, cfg: dict, user: str, action: str, obj: str, details: dict) -> None:
+    ts = _now()
+    con.execute("INSERT INTO audit (ts, user, action, object, details) VALUES (?,?,?,?,?)",
+                (ts, user, action, obj, json.dumps(details, ensure_ascii=False)))
+    p = cfg.get("audit_log")
+    if p:
+        p = Path(p)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"timestamp": ts, "app": "n8watch-web", "user": user, "action": action,
+                                 "object": obj, **details}, ensure_ascii=False) + "\n")
+    forward(cfg, {"timestamp": ts, "app": "n8watch-web", "user": user, "action": action, "object": obj, **details})
+
+
+def siem_forwarder(cfg: dict):
+    sc = cfg.get("siem") or {}
+    if not sc.get("host"):
+        return None
+    try:
+        import siem  # n8watch core (scripts/ is on the path in the console and the worker)
+    except ImportError:
+        return None
+    return siem.Forwarder(sc, Path(cfg["db"]).parent / "siem-spool.jsonl", app="n8watch-web")
+
+
+def forward(cfg: dict, event: dict) -> None:
+    """AUD-008: every audit entry also to the SIEM (spooled while it is unreachable, never blocks the app)."""
+    fw = siem_forwarder(cfg)
+    if fw is not None:
+        fw.send(event, background=True)          # queued now, delivered without holding up the request
+
+
+def _validate(cfg: dict, fid: str, device: str, kind: str, reason: str, expires: str,
+              valid_fids: set | None, valid_devices: set | None) -> None:
+    if kind not in KINDS:
+        raise MarkError("unknown kind")
+    if fid == "*" and device == "*":
+        raise MarkError("a mark needs a finding or a device")
+    if fid != "*" and valid_fids is not None and fid not in valid_fids:
+        raise MarkError("unknown finding")
+    if device != "*" and valid_devices is not None and device not in valid_devices:
+        raise MarkError("unknown device")
+    if len(reason) < 5:
+        raise MarkError("a reason is required (at least 5 characters)")
+    if len(reason) > 2000:
+        raise MarkError("reason too long")
+    if expires:
+        if not DATE_RE.match(expires):
+            raise MarkError("expiry must be YYYY-MM-DD")
+        try:
+            d = date.fromisoformat(expires)
+        except ValueError as ex:
+            raise MarkError("invalid expiry date") from ex
+        if d < date.today():
+            raise MarkError("expiry lies in the past")
+        if d > date.today() + timedelta(days=int(cfg.get("max_accept_days") or 365)):
+            raise MarkError(f"expiry more than {cfg.get('max_accept_days') or 365} days ahead")
+    elif kind == "accepted":
+        raise MarkError("an accepted risk needs an expiry date")
+
+
+def check(fid: str, kind: str, reason: str, expires: str, cfg: dict, valid_fids: set | None = None) -> None:
+    """Validate the common part of a mark before creating it for several hosts (nothing written on error)."""
+    _validate(cfg, (fid or "").strip(), "*", (kind or "").strip(), (reason or "").strip(), (expires or "").strip(),
+              valid_fids, None)
+
+
+def create(con, cfg: dict, user: str, fid: str, device: str, kind: str, reason: str, owner: str = "",
+           expires: str = "", valid_fids: set | None = None, valid_devices: set | None = None) -> int:
+    fid, device, kind = (fid or "").strip(), (device or "").strip(), (kind or "").strip()
+    reason, owner, expires = (reason or "").strip(), (owner or "").strip()[:120], (expires or "").strip()
+    _validate(cfg, fid, device, kind, reason, expires, valid_fids, valid_devices)
+    with con:
+        # one active mark per scope: a new one replaces the old (revoked, kept for the record)
+        old = con.execute("SELECT id FROM marks WHERE fid=? AND device=? AND revoked_at IS NULL", (fid, device)).fetchall()
+        for o in old:
+            con.execute("UPDATE marks SET revoked_by=?, revoked_at=?, revoke_reason=? WHERE id=?",
+                        (user, _now(), "replaced by a new mark", o["id"]))
+        cur = con.execute("INSERT INTO marks (fid, device, kind, reason, owner, expires, created_by, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (fid, device, kind, reason, owner or None, expires or None, user, _now()))
+        mid = cur.lastrowid
+        audit(con, cfg, user, f"mark.{kind}", f"{fid} @ {device}",
+              {"mark_id": mid, "fid": fid, "device": device, "reason": reason, "owner": owner, "expires": expires,
+               "replaced": [o["id"] for o in old]})
+    return mid
+
+
+def revoke(con, cfg: dict, user: str, mid: int, reason: str = "") -> None:
+    reason = (reason or "").strip()[:500]
+    with con:
+        m = con.execute("SELECT * FROM marks WHERE id=? AND revoked_at IS NULL", (mid,)).fetchone()
+        if not m:
+            raise MarkError("mark not found or already revoked")
+        con.execute("UPDATE marks SET revoked_by=?, revoked_at=?, revoke_reason=? WHERE id=?",
+                    (user, _now(), reason or "revoked", mid))
+        audit(con, cfg, user, "mark.revoke", f"{m['fid']} @ {m['device']}",
+              {"mark_id": mid, "kind": m["kind"], "reason": reason})

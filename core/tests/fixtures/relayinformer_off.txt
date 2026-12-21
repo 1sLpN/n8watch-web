@@ -1,0 +1,7 @@
+[13:02:11] INFO     Testing EPA enforcement level for MSSQL service at 10.80.0.23 on port 1433 as corp.local/svc-n8watch
+[13:02:11] INFO     Server supports but does not require encryption (TDS_ENCRYPT_OFF)
+[13:02:12] INFO     Prereq check passed with an expected response, continuing
+[13:02:12] INFO     Conducting logins while manipulating target service av pair over unencrypted connection
+[13:02:12] INFO     --------------------------------
+[13:02:12] INFO          EPA setting - Off
+[13:02:12] INFO     --------------------------------

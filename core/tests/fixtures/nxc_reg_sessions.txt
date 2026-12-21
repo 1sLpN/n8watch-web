@@ -1,0 +1,5 @@
+SMB                      10.0.9.11       445    SRV01            [+] corp.local\audit:********
+SMB                      10.0.9.11       445    SRV01            [+] Remote Registry enumerated sessions
+SMB                      10.0.9.11       445    SRV01            CORP\admin1          S-1-5-21-1-2-3-1927
+SMB                      10.0.9.11       445    SRV01            NT SERVICE\SQLTELEMETRY S-1-5-80-1-2-3
+SMB                      10.0.9.12       445    SRV02            [-] Remote Registry: access denied

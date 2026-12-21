@@ -1,0 +1,6 @@
+SMB         10.71.0.44    445    FS-OLD           [+] corp.local\: 
+SMB         10.71.0.44    445    FS-OLD           [*] Enumerated shares
+SMB         10.71.0.44    445    FS-OLD           Share           Permissions     Remark
+SMB         10.71.0.44    445    FS-OLD           -----           -----------     ------
+SMB         10.71.0.44    445    FS-OLD           IPC$            READ            Remote IPC
+SMB         10.71.0.44    445    FS-OLD           Scans           READ,WRITE      

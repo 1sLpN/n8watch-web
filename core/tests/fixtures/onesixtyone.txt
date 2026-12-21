@@ -1,0 +1,2 @@
+Scanning 2 hosts, 5 communities
+10.80.0.23 [public] Cisco IOS Software, C2960 Software

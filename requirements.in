@@ -1,0 +1,9 @@
+# direct dependencies – the full pinned set with hashes is requirements.lock (pip-compile --generate-hashes)
+# Kali/Debian alternative: sudo apt install python3-fastapi python3-uvicorn python3-jinja2 python3-yaml python3-jwt
+fastapi==0.168.0
+starlette==1.7.0
+uvicorn==0.54.0
+jinja2==3.1.6
+markupsafe==3.0.4
+pyyaml==6.0.3
+pyjwt[crypto]==2.15.1          # SSO: Entra ID token check (Debian/Kali: python3-jwt)

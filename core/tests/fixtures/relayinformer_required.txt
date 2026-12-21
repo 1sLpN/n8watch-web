@@ -1,0 +1,7 @@
+[13:03:01] INFO     Testing EPA enforcement level for MSSQL service at 10.70.0.20 on port 50211 as corp.local/svc-n8watch
+[13:03:01] INFO     Server requires encryption (TDS_ENCRYPT_REQ)
+[13:03:02] INFO     Prereq check passed with an expected response, continuing
+[13:03:02] INFO     Conducting logins while manipulating channel binding av pair over encrypted connection
+[13:03:02] INFO     --------------------------------
+[13:03:02] INFO          EPA setting - Required
+[13:03:02] INFO     --------------------------------

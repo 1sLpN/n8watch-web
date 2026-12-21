@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% from "macros.html" import cells, legend, markform, marklist with context %}
+{% block title %}{{ h.label }}{% endblock %}
+{% macro u(ff=selfid, tt=tab, aa=all) %}/devices/{{ key|key }}?f={{ ff }}&tab={{ tt }}{% if aa %}&all=1{% endif %}{% endmacro %}
+{% block main %}
+<div class="small muted mono"><a href="/devices">Hosts</a> / {{ h.label }}</div>
+<div class="head">
+<div class="hero">
+  <div class="eyebrow">Host · current state</div>
+  {% if h.conflict %}<div class="cardx warn" style="margin:8px 0;padding:8px 12px"><b>Identity conflict</b> – {{ h.label }} answered on {{ h.conflict|join(', ') }} at the same time. That is the same device on LAN and Wi-Fi, or two devices with the same name. Findings of this name close only once every one of these addresses was checked without them.</div>{% endif %}
+  <div class="hosthead"><h1>{{ h.label }}</h1>
+  <div class="hostactions">
+  {% if recheck and ident.can('operate') and not h.retired %}<a class="btn primary" href="{{ recheck }}">↻ Re-check host</a>{% endif %}
+  {% if ident.can('operate') %}
+    {% if h.retired %}
+    <form method="post" action="/retire/{{ h.retired.id }}/revoke" style="display:inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ request.url.path }}">
+      <input type="hidden" name="reason" value="undone on the host page">
+      <button type="submit" class="btn">Undo removal</button></form>
+    {% else %}
+    <details class="rmdev"><summary class="btn">Remove device</summary>
+      <form method="post" action="/retire" class="markform" style="margin-top:8px;min-width:280px">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/devices">
+        <input type="hidden" name="dev" value="{{ h.key }}">
+        <label class="fld">Reason (audit log)<textarea name="reason" rows="2" required maxlength="500" placeholder="e.g. scrapped, ticket 4711"></textarea></label>
+        <p class="small muted">The device leaves the current state, the score and the host list. Runs and reports stay. If a later scan finds it again, it is back automatically.</p>
+        <button type="submit" class="btn">Remove</button></form></details>
+    {% endif %}
+  {% endif %}</div></div>
+  {% if h.retired %}<div class="cardx warn" style="margin:8px 0;padding:8px 12px"><b>Removed</b> {{ h.retired.created_at|short }} by {{ h.retired.created_by|person }} – {{ h.retired.reason }}. Back automatically when a scan finds it again.</div>{% endif %}
+  <div class="meta-row">
+    <div><span class="k">IP</span>{{ h.ip or '–' }}</div>
+    <div><span class="k">OS</span>{{ h.os or '–' }}</div>
+    <div><span class="k">Identity</span>{{ h.source or 'IP address' }}</div>
+    <div><span class="k">First seen</span>{{ h.first_seen or '–' }}</div>
+    <div><span class="k">Last checked</span>{% if h.checked %}{{ h.checked|dt }} ({{ h.checked_by|person }}){% else %}not seen now · last {{ h.last_seen }}{% endif %}</div>
+  </div>
+</div>
+</div>
+
+<div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+  <div class="kc"><span class="kv" style="color:#ff465a">{{ h.n_open }}</span><span class="kl">Open</span></div>
+  <div class="kc"><span class="kv" style="color:#ff9d3c">{{ h.n_review }}</span><span class="kl">Review</span></div>
+  <div class="kc"><span class="kv" style="color:#56e0bf">{{ n_nofinding if n_nofinding is not none else '…' }}</span><span class="kl">{% if n_nofinding is none %}<a href="{{ u(selfid, tab, 1) }}">show checks without finding</a>{% else %}No finding on this host{% endif %}</span></div>
+  <div class="kc"><span class="kv">+{{ h.pts }}</span><span class="kl">Severity points on this host</span></div>
+  <div class="kc"><span class="kv">{{ h.ports|length }}</span><span class="kl">Open ports</span></div>
+  <div class="kc"><span class="kv">{{ seen|length }}</span><span class="kl">Runs seen{% if h.ips|length > 1 %} · {{ h.ips|length }} IPs{% endif %}</span></div>
+</div>
+
+<h2 class="sec">Findings on this host</h2>
+<div class="row">
+<div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:12px">
+  <div class="filters">
+    <a class="chip{{ ' on' if not all }}" href="{{ u(selfid, tab, 0) }}"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff465a;margin-right:4px"></i>Open / review / info {{ h['items']|length }}</a>
+    <a class="chip{{ ' on' if all }}" href="{{ u(selfid, tab, 1) }}">All checks for this host</a>
+    <span class="mono small muted">click a tile for details</span>
+  </div>
+  {% for gr in tgroups %}
+  <section style="display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b style="font-size:14px">{{ gr.name }}</b><span class="mono" style="font-size:12px;color:{{ '#ff9d3c' if gr.pts >= 20 else ('#ffd23f' if gr.pts else '#56e0bf') }}">+{{ gr.pts }}</span><span class="mono small muted">{{ gr.tiles|length }} check{{ 's' if gr.tiles|length != 1 }}</span></div>
+    <div class="hgrid" style="grid-template-columns:repeat(auto-fill,minmax(210px,1fr))">
+    {% for t in gr.tiles %}{% set sc_ = {'OPEN': '#ff465a', 'REVIEW': '#ff9d3c', 'INFO': '#57b8ff', 'RESOLVED': '#56e0bf'}[t.st] %}
+      <a class="ftile" href="{{ u(t.fid) }}" style="border-left:3px solid {{ sc_ }}{{ ';box-shadow:0 0 0 2px ' ~ sc_ if t.fid == selfid }}">
+        <span class="mono" style="font-size:10px;color:#7d8ba1;display:flex;justify-content:space-between"><span>{{ t.fid[-2:] }}</span><span>{{ t.fid }}</span></span>
+        <span style="font-size:12px;line-height:1.3">{{ t.title }}</span>
+        <span class="mono" style="font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.entry }}{% if t.more %} (+{{ t.more }}){% endif %}</span>
+        <span style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;gap:4px"><span class="mono" style="font-size:10px;letter-spacing:.06em;color:{{ sc_ }}">{{ t.st|status|upper }}{% if t.mark %} <span class="mbadge {{ t.mark.kind }}">{{ '✓' if t.mark.kind == 'reviewed' else '⚑' }}</span>{% endif %}</span><span style="display:flex;gap:4px;align-items:center"><span class="sv2" style="color:{{ SEV_COL[t.sev] }};background:color-mix(in srgb,{{ SEV_COL[t.sev] }} 15%,transparent)">{{ SEV_SHORT.get(t.sev, '–') }}</span><b class="mono" style="font-size:10.5px">+{{ t.pts }}</b></span></span>
+      </a>
+    {% endfor %}
+    </div>
+  </section>
+  {% else %}<p style="color:#56e0bf">No open findings on this host.{% if not all %} <a href="{{ u(selfid, tab, 1) }}">Show all checks</a>{% endif %}</p>
+  {% endfor %}
+</div>
+
+{% if panel %}
+<aside class="panel" style="flex:1 1 380px;max-width:460px;position:sticky;top:76px">
+  <div style="padding:16px 18px 8px;display:flex;flex-direction:column;gap:8px">
+    {% set pc = {'OPEN': '#ff465a', 'REVIEW': '#ff9d3c', 'INFO': '#57b8ff', 'RESOLVED': '#56e0bf'}.get(panel.st, '#8a97ad') %}
+    <div style="display:flex;gap:6px;align-items:center"><span class="st" style="color:{{ pc }}">{{ panel.st|status|upper }}</span>{% if panel.sev %}<span class="st" style="color:{{ SEV_COL[panel.sev] }}">{{ panel.sev }}</span>{% endif %}</div>
+    <h3 style="margin:0;font:600 18px var(--mono)">{{ panel.title }}</h3>
+    <div class="mono small muted">{{ panel.fid }} · on {{ h.label }}</div>
+  </div>
+  <div class="tabs" role="tablist">
+    {% for k, lbl in [('finding', 'Finding'), ('others', 'Other hosts (' ~ panel.others|length ~ ')'), ('fix', 'Fix'), ('history', 'History'), ('mark', 'Mark')] %}
+    <a role="tab" href="{{ u(selfid, k) }}" class="{{ 'on' if tab == k }}">{{ lbl }}</a>
+    {% endfor %}
+  </div>
+  <div style="padding:14px 18px;display:flex;flex-direction:column;gap:12px;font-size:13px">
+  {% if tab == 'others' %}
+    {% for o in panel.others %}<a href="/devices/{{ o|key }}?f={{ panel.fid }}" class="mono" style="border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--ink);font-size:12px">{{ o|devlabel }}</a>
+    {% else %}<div class="muted">No other host is affected by {{ panel.fid }}.</div>{% endfor %}
+  {% elif tab == 'fix' %}
+    {% for mi in panel.mit %}
+      <div><b class="mono" style="color:var(--accent)">{{ mi.id }}</b> {% if mi.st.status %}<span class="st" style="color:#ff9d3c">{{ mi.st.status|replace('_', ' ') }}</span>{% endif %}<div style="margin-top:4px"><b>{{ mi.title }}</b></div><div class="muted small">{{ mi.where }} · effort {{ mi.effort }}</div></div>
+      {% if mi.steps %}<div><div class="fl">Steps</div><ol class="small" style="margin:0;padding-left:18px">{% for st in mi.steps %}<li>{{ st }}</li>{% endfor %}</ol></div>{% endif %}
+      {% if mi.check %}<div><div class="fl">Verify</div><div class="box">{{ mi.check }}</div></div>{% endif %}
+    {% else %}{% if panel.info.fix %}<div><div class="fl">Fix</div><div class="bl-fix">{{ panel.info.fix }}</div></div>{% else %}<div class="muted">No fix defined.</div>{% endif %}{% endfor %}
+  {% elif tab == 'history' %}
+    {% set row = (hist|selectattr(0, 'equalto', panel.fid)|list) %}
+    {% if row %}<div class="muted small">{{ panel.fid }} on {{ h.label }}</div>{{ cells(row[0][1], hist_runs) }}<div class="mono small muted">{{ hist_runs|join(' · ') }}</div>{{ legend() }}
+    {% else %}<div class="muted">This host was never affected by {{ panel.fid }} in the stored runs.</div>{% endif %}
+  {% elif tab == 'mark' %}
+    {% set back = '/devices/' ~ (key|key) ~ '?f=' ~ panel.fid ~ '&tab=mark' %}
+    <div><div class="fl">Active marks</div>{{ marklist(panel.marks, back, csrf, 'No mark for this finding on this host.') }}</div>
+    {% if ident.can('mark') %}{{ markform([(panel.fid ~ '|' ~ key, 'this finding on ' ~ h.label), (panel.fid ~ '|*', 'this finding on all hosts'), ('*|' ~ key, 'all findings on ' ~ h.label)], back, csrf, max_days, today) }}{% endif %}
+  {% else %}
+    {% if panel.whys %}<div><div class="fl">On this host</div>{% for e, w in panel.whys %}<div class="box">{{ e }}</div>{% if w %}<div class="small" style="color:#a9b6c9;margin:4px 0 6px">{{ w }}</div>{% endif %}{% endfor %}</div>
+    {% else %}<div><div class="fl">On this host</div><div class="box">checked – not affected</div></div>{% endif %}
+    {% if panel.rc %}<div><div class="fl">Re-checks</div>{% for x in panel.rc %}<div class="mono small" style="color:#57b8ff">↻ {{ x }}</div>{% endfor %}</div>{% endif %}
+    <div><div class="fl">Rating</div>{{ panel.grp }} · severity {{ panel.sev or '–' }} · <b>+{{ panel.pts }}</b> <span class="muted">severity points from this host</span></div>
+    <div><div class="fl">Comparison on this host</div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        {% set pv = {'OPEN': '#ff465a', 'REVIEW': '#ff9d3c', 'INFO': '#57b8ff', 'RESOLVED': '#56e0bf'}.get(panel.prev_st, '#8a97ad') %}
+        <div class="box" style="font-family:var(--sans)"><div class="fl" style="font-size:9px">Previous full run</div><span style="color:{{ pv }}">{{ panel.prev_st|status if panel.prev_st else 'no previous run' }}</span></div>
+        <div class="box" style="font-family:var(--sans)"><div class="fl" style="font-size:9px">Current</div><span style="color:{{ pc }}">{{ panel.st|status }}</span></div>
+      </div></div>
+    {% if panel.info.description %}<div><div class="fl">What it is</div>{{ panel.info.description }}</div>{% endif %}
+    {% if panel.info.risk %}<div><div class="fl">Risk</div><div class="bl-risk">{{ panel.info.risk }}</div></div>{% endif %}
+    {% if panel.method %}<div><div class="fl">How it was checked</div><span class="muted">{{ panel.method }}</span></div>{% endif %}
+    <div><a href="/findings/{{ panel.fid }}" class="small">All about {{ panel.fid }} →</a></div>
+  {% endif %}
+  </div>
+</aside>
+{% endif %}
+</div>
+
+<h2 class="sec">Services and runs</h2>
+<div class="row">
+  <section class="card">{% if h.ports %}<div class="tags">{% for p in h.ports %}<span class="tag">{{ p }}</span>{% endfor %}</div>{% else %}<span class="muted small">No open TCP ports recorded.</span>{% endif %}</section>
+  <section class="card"><div class="list">{% for s in seen %}<div class="i small"><a href="/report/{{ s.id }}" class="mono" style="min-width:110px">{{ s.started|dt('%d %b %H:%M') }}</a><span class="mono">{{ s.ip }}</span><span class="muted">{{ 're-check' if s.profile == 'test' else s.profile }}</span></div>{% else %}<span class="muted small">–</span>{% endfor %}</div></section>
+</div>
+
+{% if hist %}
+<h2 class="sec">History per finding</h2>
+<section class="card">
+  <div class="head"><span class="mono small muted">Runs {{ hist_runs[0] }} → {{ hist_runs[-1] }}</span>{{ legend() }}</div>
+  <div class="scroll"><table class="t">
+  <thead><tr><th scope="col" style="width:55%">Finding</th><th scope="col" style="width:45%">Runs</th></tr></thead>
+  <tbody>{% for fid, seq in hist %}<tr><th scope="row"><a href="{{ u(fid) }}" class="mono">{{ fid }}</a> <span class="muted small">{{ titles.get(fid, '') }}</span></th><td>{{ cells(seq, hist_runs) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

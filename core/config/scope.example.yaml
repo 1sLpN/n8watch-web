@@ -1,0 +1,125 @@
+# n8watch – configuration
+# Copy to /etc/n8watch/scope.yaml and adjust.
+# Credentials do NOT belong here but in credentials_file (chmod 600).
+
+project: "Internal network validation"
+client: "IT security"
+
+# --- Scope (ADJUST: your networks) --------------------------------------
+scope:
+  include:
+    - 10.70.0.0/24
+    - 10.80.0.0/24
+  exclude: []            # e.g. sensitive OT/telephony/printer hosts: ["10.80.0.50"]
+  # Size limit (SEC-038): every network at most /16, at most 65536 addresses in total. Larger only explicitly:
+  # max_addresses: 65536
+  # allow_large: false
+
+# --- Active Directory ----------------------------------------------------
+ad:
+  domain: corp.local            # ADJUST: your AD domain
+  dc_ip: 10.70.0.10           # ADJUST: a reachable domain controller
+  credentials_file: /etc/n8watch/creds.env   # AUDIT_USER=..., AUDIT_PASS=... – root:root 0600, otherwise no scan
+  # Where the audit account may log on (authentication scope) – separate from the scan scope above:
+  # an administratively maintained allowlist of hosts/networks. Without it only ad.dc_ip gets a logon.
+  # The SMB banner (domain name) is only an extra filter (auth_members_only), never enough on its own.
+  # auth_scope: [10.70.0.0/24, 10.71.0.0/24]
+  # auth_scope_file: /etc/n8watch/auth-allowlist.txt    # one IP/network per line, root-owned
+  # auth_members_only: true
+  # Re-check of single targets: the DC (not a target) gets exactly one logon check before logons on the
+  # targets (protects against lockouts); logged as an infrastructure exception. false = no logons then.
+  # dc_creds_check_outside_targets: true
+  # LDAP to the DC (SEC-019/020): the default client ldap3 talks only LDAPS/StartTLS with a verified certificate.
+  # Without the domain CA and the DC name the authenticated LDAP checks are not run (marked "not checked").
+  # ldaps_ca: /etc/n8watch/domain-ca.pem    # CA that issued the DC certificate (PEM)
+  # dc_name: dc01.corp.local                # name in the DC certificate (checked)
+  # ldap_starttls: false                    # true: port 389 + StartTLS (verified) instead of 636
+  # ldap_client: ldap3                      # nxc only together with unverified_ldap_tools: [certipy, nxc]
+  # Tools whose LDAP connection n8watch cannot verify run only if listed here (default: none):
+  # Tools that cannot verify the DC certificate. Default: [certipy] (ADCS checks NWATCH-027/029/049 run);
+  # [] switches certipy off, [certipy, nxc] also allows NetExec LDAP queries.
+  # unverified_ldap_tools: [certipy]
+  # ldap_insecure: false                    # only for tests: unprotected LDAP (warning in log and result)
+  stale_computer_days: 90     # do not report EoL computer accounts without a logon for X days
+  krbtgt_max_age_days: 180
+
+# --- Schedule (systemd OnCalendar syntax) --------------------------------
+schedule:
+  discovery: "Mon..Fri *-*-* 02:00:00"   # host discovery + top ports, light
+  full:      "Sun *-*-* 01:00:00"        # all checks
+  report:    "Mon *-*-* 06:00:00"        # build the weekly report (HTML)
+  # scans outside these windows are refused without --force
+  windows:
+    - ["00:30", "05:30"]
+
+# --- Scan parameters ----------------------------------------------------
+scan:
+  # segment of the scanner: client (NWATCH-034 client isolation is derived from the TCP scan) | server (not applicable)
+  # segment_type: client
+  interface: eth0               # interface used for scanning
+  timing: T3
+  max_rate: 300                 # packets/s – deliberately conservative
+  # dns_probe_ports: [22, 80, 135, 139, 443, 445, 3389, 5985, 8080, 9100]  # quick check for hosts known only from DNS
+  tcp_exclude_ports: [2000, 5060]   # some firewalls (SIP/SCCP helpers) answer these for every host – do not scan
+  tcp_max_retries: 2            # nmap retries per port (default with -T3 would be 10)
+  host_timeout_minutes: 20      # upper limit per host in the TCP scan; aborted hosts are listed in the report
+  budget_minutes: {tcp: 120, udp: 45}   # the scan stops after this; finished hosts count, the rest is listed in the report
+  nxc_timeout: 30               # seconds per host for NetExec (without a value nxc waits indefinitely)
+  nxc_max_minutes: 15           # hard upper limit per NetExec call (hosts that hang anyway)
+  nxc_per_host_seconds: 120     # shares, user list, sessions: one call per host with its own time limit
+  nxc_workers: 16               # this many of those hosts in parallel
+  # dns_server: 10.0.0.11       # DNS server for reverse DNS; default: ad.dc_ip
+  dns_discovery: true          # also check hosts with a DNS record that do not answer to ping
+  tcp_top_ports: 1000
+  # additional ports (always scanned, on top of the top ports)
+  tcp_extra_ports: [21,22,23,25,26,53,69,80,81,88,110,111,123,135,137,138,139,143,389,443,445,464,465,514,515,543,544,554,587,593,631,636,990,993,995,1025,1027,1080,1433,1434,1723,1900,2049,3050,3128,3260,3268,3269,3306,3389,4506,5000,5001,5060,5061,5432,5800,5900,5985,5986,6556,8000,8008,8080,8081,8443,9080,9090,9100,9389,9999,10000,47001,50001]
+  udp_ports: [53,111,123,137,161,623,1434,1900]   # incl. NetBIOS (137)
+  snmp_communities: [public, private, manager, cisco, admin]
+  egress_test_host: portquiz.net   # for the outbound SMB test (port 445 to the internet); empty = off
+
+# --- MSSQL: Extended Protection for Authentication (NWATCH-047) -----
+# Checked with RelayInformer (github.com/zyn3rgy/RelayInformer).
+# Up to 4 Windows logons of the audit account per instance; no relay, no DB permissions needed.
+mssql_epa:
+  enabled: true
+  relayinformer_dir: /opt/RelayInformer/Python   # git clone + uv sync, Commit 9a33cfd
+  timeout: 60                 # seconds per instance
+  only_allowlist: false       # false: EPA check on every instance in the scan scope; true: only ad.auth_scope hosts
+  user_format: slash          # domain/user – required by RelayInformer (the --help hint "username" is wrong)
+  # Manually verified instances (RelayInformer can wrongly report "Off"):
+  verified: []
+  #  - {target: "10.70.0.20:1433", date: "2026-12-10", note: "Force Encryption + EPA Required in SQL Config Manager, relay test negative"}
+
+output_dir: /var/lib/n8watch       # scan data and history (root-owned, otherwise no run)
+# paths:
+#   runtime: /run/n8watch            # tmpfs: password files, NetExec work folder – removed after every run
+#   log: /var/log/n8watch            # n8watch.log: one line per run start/end (for the SIEM)
+catalog: catalog/findings.yaml   # finding IDs/titles/order, relative to the tool folder or absolute
+mitigations_status: /etc/n8watch/mitigations.yaml   # planning status of the mitigations (optional)
+
+# --- Checks --------------------------------------------------------------
+# Default: all automatable checks on. List IDs here to disable them.
+passive:
+  enabled: true               # listen passively for NBT-NS/LLMNR/mDNS queries (like Responder -A, sends nothing)
+  min_seconds: 300           # minimum duration; runs alongside the scans, only extends the run if it is shorter
+
+checks:
+  disabled: []
+  ntlm_reflection: false     # nxc module ntlm_reflection – enable only after reviewing the module source
+  ssh_domain_creds: false    # SSH logon with the audit account on all SSH hosts – lockout risk
+  # These always stay off (lockout/disruption risk):
+  #   NWATCH-010 Kerberos User-Enum Brute Force
+  #   NWATCH-036/037 STP
+  #   NWATCH-024 ARP spoofing, NWATCH-034 client isolation
+
+# --- Exposure score (optional; without it the defaults from scripts/scoring.py apply) ---------
+# Severity, group and counting per finding are defined in catalog/findings.yaml.
+# scoring:
+#   severity: {critical: 40, high: 20, medium: 10, low: 5, info: 0}
+#   spread: [[1, 1.0], [5, 1.25], [20, 1.5], [null, 2.0]]   # up to n hosts -> factor
+#   status: {OPEN: 1.0, REVIEW: 0.5}
+#   aggregation: max          # max = highest group, mean = average
+#   min_coverage: 0.5         # below this a group counts as incompletely checked
+
+# Run events (start/end, infrastructure exceptions) also as syslog to the SIEM – same settings as in the console.
+# siem: {host: siem.corp.example, port: 514, transport: tcp}

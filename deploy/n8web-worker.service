@@ -1,0 +1,50 @@
+# n8watch-web worker: runs scans queued in the web console, imports new n8watch runs, writes the HTML archive.
+# Installed by deploy/install-worker.sh (code in /opt/n8watch-web, config /etc/n8watch-web/worker.yaml).
+# The worker starts as root, checks that code and config are protected (else it refuses to start), then works
+# with the rights of the database owner; root only to read n8watch data and to start n8watch.
+[Unit]
+Description=n8watch-web worker (on-demand scans, auto-import, archive)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# No User= line: the unit runs as root by default. With an explicit User=root, systemd combined with
+# NoNewPrivileges=yes starts the process without CAP_SETUID, and the worker cannot switch to the database
+# owner (seteuid fails with EPERM). Measured on Kali 2026 (systemd 259).
+ExecStart=/usr/bin/python3 -I -u /opt/n8watch-web/n8web.py -c /etc/n8watch-web/worker.yaml worker
+Restart=on-failure
+RestartSec=30
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+# database folder of the web app user, n8watch output, root's home (tool state of NetExec/certipy)
+ReadWritePaths=@DBDIR@ /var/lib/n8watch -/var/lib/nightwatch /root
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# AP-06: only the capabilities scans and the worker need; inherited by every scan the worker starts.
+#   NET_RAW/NET_ADMIN: nmap (SYN, ICMP, interfaces) · NET_BIND_SERVICE: passive listener (137/udp …)
+#   SETUID/SETGID: files as the database owner · CHOWN/FOWNER/DAC_*: hand files over, read the runs folder
+#   KILL: stop a cancelled scan
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_KILL
+AmbientCapabilities=
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_PACKET AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @network-io
+SystemCallFilter=~@mount @reboot @swap @module @debug @cpu-emulation @obsolete @clock
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

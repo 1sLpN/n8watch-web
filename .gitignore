@@ -1,0 +1,78 @@
+# local config and data – never commit (hosts, findings, IPs)
+config/web.yaml
+config/worker.yaml
+data/
+runs/
+archive/
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+accounts.json
+accounts.json.lock
+
+# real scanner configuration and lists with internal addresses (if copied here from /etc/n8watch)
+scope.yaml
+scope-*.yaml
+/mitigations.yaml
+config/mitigations.yaml
+mitigations-status.yaml
+auth-allowlist*.txt
+setup.env
+creds*
+.pw-*
+.nxc/
+
+# scanner output, reports, job logs, test and acceptance results
+reports/
+jobs/
+raw/
+result.json
+report*.html
+selftest*.html
+inventory*.json
+security-results*.json
+it-results*.json
+n8watch-archive-*.tar.gz
+*.tar.gz
+*.tgz
+
+# backups and leftovers from setup.sh / the installers (scope.yaml.bak-…, *.new, firewall rules)
+*.bak-*
+*.bak.html
+*.new
+*.nft
+nftables.conf*
+
+# keys, certificates and secrets (e.g. from a TLS step run in the wrong folder)
+*.key
+*.pem
+*.cer
+*.crt
+*.csr
+*.p12
+*.pfx
+oidc-secrets.conf
+*.env
+.env*
+
+# release output – built by tools/release.sh, published as files, not in the tree
+*.zip
+*.SHA256SUMS
+*.SHA256SUMS.asc
+*.gates.txt
+*.sbom.json
+*.security-results.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

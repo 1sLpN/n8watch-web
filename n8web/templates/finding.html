@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "macros.html" import pill, cells, legend, markform, marklist, markhosts with context %}
+{% block title %}{{ fid }}{% endblock %}
+{% block main %}
+<div class="small muted"><a href="/findings">Findings</a> / {{ fid }} · current state as of {{ as_of|dt }}</div>
+<div class="head">
+<div>
+  <div class="filters"><span class="mono muted small">{{ fid }}</span>{{ pill(f.status) }}{% if f.severity %}<span class="pill sev-{{ f.severity }}">{{ f.severity }}</span>{% endif %}{% if f.v %}<span class="muted small">check v{{ f.v }}</span>{% endif %}</div>
+  <div class="hosthead" style="margin:4px 0 6px"><h1>{{ title }}</h1>
+  {% if recheck and ident.can('operate') %}<div class="hostactions"><a class="btn primary" href="{{ recheck }}">↻ Re-check {{ 'via the domain controllers' if recheck_dom else 'affected hosts' }}</a></div>{% endif %}</div>
+  <div class="muted small">{{ f.n_affected or 0 }} affected (counted) · {{ f.points or 0 }} points{% if f.calc %} ({{ f.calc }}){% endif %}</div>
+  {% for x in rc %}<div class="mono small" style="color:#57b8ff">↻ {{ x }}</div>{% endfor %}
+</div>
+</div>
+
+<div class="row">
+<section class="card wide">
+  <h2>Affected ({{ aff|length }})</h2>
+  {% if aff %}
+  <div class="filters"><input type="search" data-filter="aff" placeholder="Filter by name or IP…" aria-label="Filter affected"><span class="muted small"><span data-count="aff">{{ aff|length }}</span> shown</span></div>
+  <div class="scroll"><table class="t" id="aff">
+  <thead><tr><th scope="col" style="width:28%">Device</th><th scope="col" style="width:52%">Entry and evidence</th><th scope="col" style="width:20%">Mark</th></tr></thead>
+  <tbody>
+  {% for a in aff %}
+  <tr><th scope="row">{% if a.device.startswith('x:') %}<span class="muted">–</span>{% else %}<a href="/devices/{{ a.device|key }}">{{ a.device|devlabel }}</a>{% if a.new %} <span class="pill new">new</span>{% endif %}{% if a.carried %} <span class="pill" style="border-color:#566479;color:#a9b6c9" title="not reached by the latest full run – last known state, still counted">◌ not seen</span>{% endif %}<div class="why">{{ a.os or '' }}</div>{% endif %}</th>
+  <td class="mono small">{{ a.entry }}{% if a.why %}<div class="why" style="font-family:var(--sans)">{{ a.why }}</div>{% endif %}</td>
+  <td>{% if a.mark %}<span class="mbadge {{ a.mark.kind }}" title="{{ a.mark.reason }}">{{ '✓ reviewed' if a.mark.kind == 'reviewed' else '⚑ accepted · ' ~ a.mark.expires }}</span><div class="why">{{ a.mark.created_by|person }}{{ ' · all hosts' if a.mark.device == '*' }}{{ ' · all findings of the host' if a.mark.fid == '*' }}</div>{% else %}<span class="muted small">–</span>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}<p class="muted">{{ 'No affected entries in this run.' if f.status else 'Not part of this run.' }}</p>{% endif %}
+  {% if f.note %}<div class="note">{{ f.note }}</div>{% endif %}
+  {% if f.method %}<div class="muted small">Method: {{ f.method }}</div>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Mark</h2>
+  {{ marklist(marks_here, '/findings/' ~ fid, csrf, 'No mark on this finding yet.') }}
+  {% if ident.can('mark') %}
+  <details{{ ' open' if not marks_here }}><summary class="small" style="cursor:pointer;color:var(--accent)">New mark</summary>
+  <div style="margin-top:10px">{{ markhosts(fid, mark_hosts, '/findings/' ~ fid, csrf, max_days, today) }}</div></details>
+  {% endif %}
+  <h2>About this finding</h2>
+  {% if info %}
+  <dl class="kv"><dt>What</dt><dd>{{ info.description }}</dd><dt>Risk</dt><dd>{{ info.risk }}</dd><dt>Fix</dt><dd>{{ info.fix }}</dd></dl>
+  {% else %}<p class="muted">No description in the catalogue.</p>{% endif %}
+  {% if row %}<h2>Since the previous run</h2>
+  <div class="small">{{ row.p|status }} → {{ pill(row.s) }}</div>
+  {% if row.added %}<div class="small"><span class="up">+ newly affected:</span> {{ row.added|join(', ') }}</div>{% endif %}
+  {% if row.fix %}<div class="small"><span class="down">− fixed:</span> {{ row.fix|join(', ') }}</div>{% endif %}
+  {% if row.newdev %}<div class="small muted">new devices: {{ row.newdev|join(', ') }}</div>{% endif %}
+  {% endif %}
+  {% if meth %}<div class="note">Measurement changed – not comparable with the previous run{% if meth.why %}: {{ meth.why }}{% endif %}</div>{% endif %}
+  {% if mit %}<h2>Fix</h2>
+  {% for m in mit %}<div><a href="/fixes#{{ m.id }}" class="mono">{{ m.id }}</a> {{ m.title }}<div class="muted small">{{ m.where }} · effort {{ m.effort }}{% if m.st.status %} · <b>{{ m.st.status|replace('_', ' ') }}</b>{% if m.st.due %} until {{ m.st.due }}{% endif %}{% endif %}</div></div>{% endfor %}
+  {% endif %}
+  <h2>Trend</h2>
+  <div class="list">{% for t in trend %}<div class="i small"><span class="mono muted" style="min-width:58px">{{ t.started|short }}</span>{{ pill(t.status) }}<span class="muted">{{ t.n_affected or 0 }} affected</span></div>{% endfor %}</div>
+</section>
+</div>
+
+{% if hist %}
+<section class="card">
+  <div class="head"><h2>History per device</h2>{{ legend() }}</div>
+  <div class="scroll"><table class="t">
+  <thead><tr><th scope="col" style="width:30%">Device</th><th scope="col" style="width:70%">Runs {{ hist_runs[0] if hist_runs }} → {{ hist_runs[-1] if hist_runs }}</th></tr></thead>
+  <tbody>{% for ip, lbl, seq in hist %}<tr><th scope="row">{{ lbl or ip }}{% if lbl and ip != lbl %} <span class="muted small mono">{{ ip }}</span>{% endif %}</th><td>{{ cells(seq, hist_runs) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

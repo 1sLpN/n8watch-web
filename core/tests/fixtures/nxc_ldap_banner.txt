@@ -1,0 +1,1 @@
+LDAP        10.70.0.10    389    DC01             [*] Windows Server 2022 Build 20348 (name:DC01) (domain:corp.local) (signing:None) (channel binding:When Supported)

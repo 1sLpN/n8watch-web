@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>n8watch // sign in</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+</head>
+<body>
+<main class="si">
+  <div class="si-col">
+    <img class="logo" src="/logo.png" alt="n8watch">
+    {% if ref %}
+    <div class="si-who">Code for <b>{{ who }}</b></div>
+    <form class="si-form" method="post" action="/login" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ nxt }}">
+      <input type="hidden" name="ref" value="{{ ref }}">
+      <label><span class="sr">Authenticator code</span>
+        <input class="code" name="code" required inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="000000" autocomplete="one-time-code" autofocus></label>
+      <button type="submit">Continue</button>
+    </form>
+    <div class="si-back"><a href="/login?next={{ nxt|urlencode }}">Back</a></div>
+    {% else %}
+    {% if err %}<div class="si-err" role="alert">{{ err }}</div>
+    {% elif request.query_params.get('err') %}<div class="si-err" role="alert">Microsoft sign-in did not give access.</div>{% endif %}
+    {% if entra %}
+    <a class="si-ms" href="/oauth2/login?next={{ nxt|urlencode }}">
+      <svg viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+      Sign in with Microsoft
+    </a>
+    {% endif %}
+    {% if entra and accounts %}<div class="si-or">or</div>{% endif %}
+    {% if accounts %}
+    <form class="si-form" method="post" action="/login" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ nxt }}">
+      <label><span class="sr">User</span><input name="user" required maxlength="32" placeholder="User" autocapitalize="none" spellcheck="false" {% if not entra %}autofocus{% endif %}></label>
+      <label><span class="sr">Password</span><input name="password" type="password" required maxlength="256" placeholder="Password" autocomplete="current-password"></label>
+      <button type="submit">Continue</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </div>
+</main>
+{% if source_url %}<footer class="srcnote">n8watch · <a href="{{ source_url }}" rel="noopener noreferrer">source code</a> · AGPL-3.0</footer>{% endif %}
+</body>
+</html>

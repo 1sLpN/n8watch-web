@@ -1,0 +1,5 @@
+LDAP        10.80.0.12    389    DC01          [*] Windows 10 / Server 2019 Build 17763 (name:DC01) (domain:corp.local) (signing:Enforced) (channel binding:Always)
+LDAP        10.80.0.12    389    DC01          [+] corp.local\svc-n8watch:********
+LDAP        10.80.0.12    389    DC01          [+] Response for object: CN=krbtgt,CN=Users,DC=corp,DC=local
+LDAP        10.80.0.12    389    DC01          pwdLastSet           134058240000000000
+LDAP        10.80.0.12    389    DC01          sAMAccountName       krbtgt

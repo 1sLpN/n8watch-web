@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "macros.html" import marklist with context %}
+{% block title %}Audit{% endblock %}
+{% block main %}
+<div class="hero">
+  <div class="eyebrow">Audit · marks and changes</div>
+  <h1>Audit log</h1>
+  <div class="meta-row">
+    <div><span class="k">Active marks</span>{{ active|length }}</div>
+    <div><span class="k">Expired</span>{{ expired|length }}</div>
+    <div><span class="k">Acting as</span>{{ me }} ({% if sso %}{% if 'local-account' in ident.roles %}local account{% else %}Entra ID{% endif %}, role {{ ident.role }}{% else %}local, SSH tunnel{% endif %})</div>
+    {% if audit_file %}<div><span class="k">Log file (for the SIEM)</span>{{ audit_file }}</div>{% endif %}
+    {% if siem.state != 'off' %}<div><span class="k">SIEM</span>{% if siem.state == 'ok' %}forwarding ok ({{ siem.target }}){% elif siem.state == 'not_verified' %}<b class="siem-fail">NOT VERIFIED – no successful transfer yet</b>{% else %}<b class="siem-fail">forwarding failing{% if siem.backlog %} – {{ siem.backlog }} entries waiting{% endif %}: {{ siem.last_error }}</b>{% endif %}</div>{% endif %}
+  </div>
+</div>
+
+{% set exp_soon = active|selectattr('expires')|selectattr('expires', 'le', soon)|list %}
+{% if expired or exp_soon %}
+<h2 class="sec">Needs attention</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+  {% if expired %}<div class="cardx bad"><div class="lab2" style="color:var(--crit)">Expired – counted as open again ({{ expired|length }})</div>
+  {% for mk in expired %}<div class="mv"><a href="{{ '/findings/' ~ mk.fid if mk.fid != '*' else '/devices/' ~ (mk.device|key) }}" style="color:var(--ink)">{{ 'all findings' if mk.fid == '*' else mk.fid }} @ {{ 'all hosts' if mk.device == '*' else mk.device|devlabel }}</a><b class="up">{{ mk.expires }}</b></div>{% endfor %}</div>{% endif %}
+  {% if exp_soon %}<div class="cardx warn"><div class="lab2" style="color:var(--high)">Expires within 14 days ({{ exp_soon|length }})</div>
+  {% for mk in exp_soon %}<div class="mv"><a href="{{ '/findings/' ~ mk.fid if mk.fid != '*' else '/devices/' ~ (mk.device|key) }}" style="color:var(--ink)">{{ 'all findings' if mk.fid == '*' else mk.fid }} @ {{ 'all hosts' if mk.device == '*' else mk.device|devlabel }}</a><b style="color:var(--high)">{{ mk.expires }}</b></div>{% endfor %}</div>{% endif %}
+</div>
+{% endif %}
+
+<h2 class="sec">Active marks</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:10px">
+{{ marklist(active, '/audit', csrf, 'No active marks.') }}
+</div>
+
+<h2 class="sec">Log</h2>
+<section class="card" style="padding:0"><div class="scroll"><table class="t" style="min-width:900px;table-layout:fixed">
+<thead><tr><th scope="col" style="width:14%">Time</th><th scope="col" style="width:22%">User</th><th scope="col" style="width:12%">Action</th><th scope="col" style="width:22%">Object</th><th scope="col" style="width:30%">Details</th></tr></thead>
+<tbody>
+{% for e in log %}
+<tr><td class="mono small">{{ e.ts|dt }}</td><td style="overflow-wrap:anywhere">{{ e.user|person }}</td>
+{% set ac = '#57b8ff' if e.action == 'mark.reviewed' else ('#a9b6c9' if e.action in ('mark.accepted', 'mark.revoke') else ('#ff465a' if e.action.endswith('failed') else '#ff9d3c')) %}
+<td><span class="actpill" style="color:{{ ac }};border-color:{{ ac }}">{{ e.action }}</span></td>
+<td class="mono small" style="overflow-wrap:anywhere">{{ e.object|person }}</td>
+<td class="small muted">{{ e.details.reason or '' }}{% if e.details.expires %} · until {{ e.details.expires }}{% endif %}{% if e.details.owner %} · owner {{ e.details.owner }}{% endif %}{% if e.details.mark_id %} · #{{ e.details.mark_id }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">Nothing logged yet.</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

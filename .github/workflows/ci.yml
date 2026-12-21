@@ -1,0 +1,95 @@
+# CI: the same test suites and checks that guard every release, on every push and pull request.
+# Read-only: no secrets are needed for the tests, nothing is published, the token can only read.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"        # Mondays: re-check the pinned dependencies for newly published vulnerabilities
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (console + core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # root inside a clean Debian/Python 3.13 container: the security suites test the root worker and
+    # need a root-owned interpreter and root-owned code, exactly like on the scanner
+    container: python:3.13-slim-trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned dependencies (hash-checked)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null
+          pip install --quiet --no-deps --require-hashes \
+            -r requirements.lock -r core/requirements.lock -r tests/requirements-test.lock
+
+      - name: Console self-test
+        run: python3 -B tests/selftest.py --n8watch core
+
+      - name: Console security test (root worker)
+        run: python3 -B -I tests/security_test.py --n8watch core
+
+      - name: Core self-test
+        run: python3 -B core/tests/selftest.py
+
+      - name: Core security test
+        run: python3 -B core/tests/security_test.py
+
+  checks:
+    name: Release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lock files complete and hash-pinned
+        run: |
+          for f in requirements.lock core/requirements.lock tests/requirements-test.lock; do
+            grep -q -- "--hash=sha256:" "$f" || { echo "::error file=$f::no hashes"; exit 1; }
+            if grep -vE '^\s*(#|$|--hash|\\)' "$f" | grep -vqE '==[^ ]+ *\\?$'; then
+              echo "::error file=$f::unpinned requirement"; exit 1; fi
+          done
+          echo "all lock files pinned with hashes"
+
+      - name: No secrets in the code
+        run: |
+          if git grep -lIE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[bap]-[A-Za-z0-9-]{10,}' -- ':!tools/release.sh' ':!.github/workflows/ci.yml'; then
+            echo "::error::secret pattern found in the files listed above"; exit 1; fi
+          echo "no secret patterns"
+
+      # Optional: repository secret RELEASE_FORBID = regex of names that must never be published.
+      # Only file names are printed – never the matching lines or the pattern itself (the log is public).
+      - name: No forbidden names
+        env:
+          FORBID: ${{ secrets.RELEASE_FORBID }}
+        run: |
+          if [ -z "$FORBID" ]; then echo "RELEASE_FORBID not set – skipped"; exit 0; fi
+          hits=$(git grep -lIiE -- "$FORBID" -- ':!tools/release.sh' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::forbidden name found in $(echo "$hits" | wc -l) file(s):"; echo "$hits"; exit 1; fi
+          echo "no forbidden names"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Known vulnerabilities in pinned dependencies (pip-audit)
+        run: |
+          pip install --quiet pip-audit==2.10.1
+          pip-audit --progress-spinner off -r requirements.lock
+          pip-audit --progress-spinner off -r core/requirements.lock

@@ -1,0 +1,20 @@
+# n8watch – planning status of the mitigations (copied to /etc/n8watch/mitigations.yaml)
+# Key = mitigation ID from catalog/mitigations.yaml (M01 …). All fields optional.
+#   status:  planned | in_progress | done | accepted
+#   owner:   name/team
+#   date:    date of the last change (YYYY-MM-DD)
+#   due:     target date; for "accepted" the expiry date of the risk acceptance
+#   ticket:  link (Jira, ClickUp …)
+#   note:    free text
+# Example:
+# M02:
+#   status: in_progress
+#   owner: IT security
+#   date: 2026-12-08
+#   due: 2027-01-31
+#   note: pilot OU first, then all clients
+# M10:
+#   status: accepted
+#   due: 2027-06-30
+#   note: switch replacement planned, accepted until then (management sign-off)
+{}

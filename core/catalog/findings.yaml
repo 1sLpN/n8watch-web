@@ -1,0 +1,55 @@
+# Finding catalogue: IDs, titles and order of the checks.
+# Deliberately contains NO results – the report only compares with its own previous runs.
+# group/severity/count: basis of the exposure score (scripts/scoring.py); count: domain = factor always 1.
+findings:
+  - {id: NWATCH-001, title: "SMB – Signing not required", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-002, title: "SMB – Protocol Version 1 Enabled", group: plain, severity: high, count: hosts}
+  - {id: NWATCH-003, title: "RDP – Missing Network Level Authentication", group: plain, severity: medium, count: hosts}
+  - {id: NWATCH-004, title: "NetBIOS – Information Disclosure \"Device and Domain\"", group: surface, severity: info, count: hosts}
+  - {id: NWATCH-005, title: "NetBIOS – MitM via NetBIOS over TCP/IP possible", group: relay, severity: medium, count: hosts}
+  - {id: NWATCH-006, title: "LLMNR – MitM via Link Local Multicast Name Resolution possible", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-007, title: "mDNS – MitM via Multicast DNS possible", group: relay, severity: medium, count: hosts}
+  - {id: NWATCH-008, title: "NTLM – NTLM authentication in this domain allowed", group: relay, severity: medium, count: domain}
+  - {id: NWATCH-009, title: "SMB – Net Session Enumeration possible", group: surface, severity: low, count: hosts}
+  - {id: NWATCH-010, title: "Kerberos – \"Domain User\" Enumeration Brute Force Attack", group: ad, severity: low, count: domain}
+  - {id: NWATCH-011, title: "Kerberos – Krbtgt password unchanged", group: ad, severity: high, count: domain}
+  - {id: NWATCH-012, title: "General – MS-DS-Machine-Account-Quota", group: ad, severity: medium, count: domain}
+  - {id: NWATCH-013, title: "Kerberos – Kerberoasting possible", group: ad, severity: high, count: hosts}
+  - {id: NWATCH-014, title: "Kerberos – Unconstrained delegation", group: ad, severity: critical, count: hosts}
+  - {id: NWATCH-015, title: "Telnet – Unencrypted service running", group: plain, severity: high, count: hosts}
+  - {id: NWATCH-016, title: "SNMP – Default community strings", group: plain, severity: high, count: hosts}
+  - {id: NWATCH-017, title: "SQL – Openly accessible MSSQL browser services", group: surface, severity: low, count: hosts}
+  - {id: NWATCH-018, title: "SMB – Anonymous enumeration of SAM/SMB shares and users", group: surface, severity: medium, count: hosts}
+  - {id: NWATCH-019, title: "FTP – Anonymous login allowed", group: plain, severity: high, count: hosts}
+  - {id: NWATCH-020, title: "FTP – Unencrypted cleartext login", group: plain, severity: medium, count: hosts}
+  - {id: NWATCH-021, title: "MSSQL – Remote Login Active", group: surface, severity: medium, count: hosts}
+  - {id: NWATCH-022, title: "PostgreSQL – Remote Login Active", group: surface, severity: medium, count: hosts}
+  - {id: NWATCH-023, title: "SNMP – Unencrypted Version", group: plain, severity: medium, count: hosts}
+  - {id: NWATCH-024, title: "ARP – ARP-Spoofing Man in the Middle", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-025, title: "HTTP – IIS Default Welcome Page Information Disclosure", group: surface, severity: low, count: hosts}
+  - {id: NWATCH-026, title: "WPAD – Activated", group: relay, severity: high, count: domain}
+  - {id: NWATCH-027, title: "HTTP – Certificate ESC8 (Web Enrollment with NTLM)", group: relay, severity: critical, count: domain}
+  - {id: NWATCH-028, title: "IMAP – Unencrypted cleartext login", group: plain, severity: medium, count: hosts}
+  - {id: NWATCH-029, title: "General – Certificate ESC1 (Template allows Subject Alternative Name)", group: ad, severity: critical, count: domain}
+  - {id: NWATCH-030, title: "HTTP – Accessible sensitive web interfaces & services", group: surface, severity: high, count: hosts}
+  - {id: NWATCH-031, title: "General – Printer directly accessible over network", group: surface, severity: low, count: hosts}
+  - {id: NWATCH-032, title: "MSRPC – Endpoint Mapper Information Disclosure", group: surface, severity: info, count: hosts}
+  - {id: NWATCH-033, title: "RPC – SunRPC Portmap Information Disclosure", group: surface, severity: low, count: hosts}
+  - {id: NWATCH-034, title: "General – Missing Client-Isolation", group: relay, severity: medium, count: hosts}
+  - {id: NWATCH-035, title: "SSH – Deprecated Protocol", group: plain, severity: low, count: hosts}
+  - {id: NWATCH-036, title: "STP – Information Disclosure", group: relay, severity: low, count: hosts}
+  - {id: NWATCH-037, title: "STP – Man in the Middle", group: relay, severity: medium, count: hosts}
+  - {id: NWATCH-038, title: "General – End of Service/Life OS or Service", group: plain, severity: high, count: hosts}
+  - {id: NWATCH-039, title: "RPC – LSA Spoofing (PetitPotam)", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-040, title: "DNS – Traffic Amplification possible", group: surface, severity: medium, count: hosts}
+  - {id: NWATCH-041, title: "LDAP – Channel Binding not required", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-042, title: "LDAP – Signing not required", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-043, title: "NTLM – NTLM Reflection", group: relay, severity: critical, count: hosts}
+  - {id: NWATCH-044, title: "SSH – SSH Service Accessible via Domain Credentials", group: ad, severity: medium, count: hosts}
+  - {id: NWATCH-045, title: "Telnet – Remote Code Execution (CVE-2026-24061)", group: plain, severity: critical, count: hosts}
+  - {id: NWATCH-046, title: "SMB – Outbound Connection possible", group: relay, severity: medium, count: domain}
+  - {id: NWATCH-047, title: "MSSQL – EPA Not Required", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-048, title: "SSH – Use of Password Based Authentication", group: plain, severity: low, count: hosts}
+  - {id: NWATCH-049, title: "General – Certificate ESC6/ESC16 (CA allows Subject Alternative Name)", group: ad, severity: high, count: domain}
+  - {id: NWATCH-050, title: "Active Directory – Tier-0 accounts not in Protected Users", group: ad, severity: medium, count: hosts}
+  - {id: NWATCH-051, title: "NTLM – Domain controllers accept NTLMv1", group: relay, severity: high, count: hosts}

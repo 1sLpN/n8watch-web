@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+<host><status state="up"/><address addr="10.70.0.10" addrtype="ipv4"/><hostnames><hostname name="dc01.corp.local"/></hostnames>
+<ports>
+<port protocol="tcp" portid="88"><state state="open"/><service name="kerberos-sec"/></port>
+<port protocol="tcp" portid="135"><state state="open"/><service name="msrpc"/></port>
+<port protocol="tcp" portid="389"><state state="open"/><service name="ldap"/></port>
+<port protocol="tcp" portid="445"><state state="open"/><service name="microsoft-ds"/><script id="smb2-security-mode" output="&#xa;  3:1:1: &#xa;    Message signing enabled and required"/></port>
+<port protocol="tcp" portid="3389"><state state="open"/><service name="ms-wbt-server"/><script id="rdp-enum-encryption" output="&#xa;  Security layer&#xa;    CredSSP (NLA): SUCCESS&#xa;    CredSSP with Early User Auth: SUCCESS&#xa;    RDSTLS: SUCCESS&#xa;"/></port>
+</ports></host>
+<host><status state="up"/><address addr="10.80.0.23" addrtype="ipv4"/><address addr="00:11:22:33:44:55" addrtype="mac" vendor="Cisco"/>
+<ports>
+<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="7.4"/>
+<script id="ssh2-enum-algos" output="&#xa;  kex_algorithms: (3)&#xa;      curve25519-sha256&#xa;      diffie-hellman-group1-sha1&#xa;  encryption_algorithms: (2)&#xa;      aes128-ctr&#xa;      3des-cbc&#xa;"/>
+<script id="ssh-auth-methods" output="&#xa;  Supported authentication methods: &#xa;    publickey&#xa;    password"/></port>
+<port protocol="tcp" portid="23"><state state="open"/><service name="telnet"/></port>
+<port protocol="tcp" portid="80"><state state="open"/><service name="http"/><script id="http-title" output="IIS Windows Server"/></port>
+<port protocol="tcp" portid="443"><state state="open"/><service name="https"/><script id="http-title" output="FortiGate - Login"/></port>
+<port protocol="tcp" portid="1433"><state state="open"/><service name="ms-sql-s"/></port>
+<port protocol="tcp" portid="21"><state state="open"/><service name="ftp"/><script id="ftp-anon" output="Anonymous FTP login allowed (FTP code 230)"/></port>
+</ports></host>
+</nmaprun>

@@ -1,0 +1,52 @@
+# n8watch-web – copy to config/web.yaml (that file is not tracked by git)
+
+# n8watch core: catalogue, scoring and comparison rules are used from there.
+# empty: /opt/n8watch (installed by ./setup.sh or deploy/install-core-worker.sh) if present, else core/ of this repository
+n8watch_dir: ""
+
+# n8watch config – empty: /etc/n8watch/scope.yaml, otherwise /etc/nightwatch/scope.yaml (old installs)
+# used by the import for the runs folder (output_dir), scoring overrides and the mitigation status
+n8watch_config: ""
+
+# runs folder – empty: <output_dir>/runs from the n8watch config
+runs_dir: ""
+
+# SQLite database – contains hosts and findings: kept outside the repo, owner-only (0700 folder, 0600 file)
+db: ~/.local/share/n8watch-web/n8web.db
+
+# web UI – always loopback; remote access through Apache with sign-in (deploy/install-sso.sh) or an SSH tunnel
+listen: 127.0.0.1
+port: 8088
+
+# runs that count for overview and trend (test runs are imported but only listed under Runs)
+profiles: [full]
+
+# marks and audit log
+user: ""                      # local mode (no sign-in): your name in marks/audit – empty: the Linux user that runs "serve"
+audit_log: ~/.local/share/n8watch-web/audit.jsonl   # one JSON line per change – can be read in by a SIEM agent
+# Every audit entry also as syslog to the SIEM (queued while it is unreachable; state on the Audit page and /healthz).
+# siem: {host: siem.corp.example, port: 514, transport: tcp}
+# siem: {host: relay.corp.example, port: 6514, transport: tls, ca: /etc/n8watch-web/siem-ca.pem}
+max_accept_days: 365          # longest allowed risk acceptance
+
+# scans on demand – the worker (sudo ./n8web.py worker or the systemd unit) runs them
+scan_any_time: true           # re-checks may run outside the n8watch scan windows (n8watch run --force)
+scan_steps: [discovery, tcp, smb, snmp, ldap, certipy, mssql, wpad, egress]   # offered on the Scans page
+scan_max_addresses: 1024      # most IP addresses per job
+scan_timeout_min: {recheck: 90, full: 360}
+allow_full_scan: true         # offer "whole scope" (a normal full run)
+
+# --- hosts not seen / archive ---
+# long_unseen_days: 30      # hosts: "not seen for long" after this many days (they still count until removed)
+# archive: true             # worker: weekly HTML snapshot of the current state + one report per full run
+# archive_weekday: 0        # 0 = Monday
+# archive_hour: 6
+
+# --- request limits ---
+# allowed_hosts: [127.0.0.1, localhost, "::1"]   # Host headers the app answers (later: the SSO proxy name)
+# max_body_kb: 256
+# max_queue: 10              # active scan jobs at most
+# max_jobs_per_hour: 20      # scan requests per user and hour
+
+# AGPL-3.0: link to the source code shown at the bottom of every page – point it to your copy if you change the code
+# source_url: https://github.com/1sLpN/n8watch-web

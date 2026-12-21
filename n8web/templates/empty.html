@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}No data{% endblock %}
+{% block main %}
+<div><div class="eyebrow">n8watch-web</div><h1>No runs imported yet</h1></div>
+<div class="card">
+<p>Import the n8watch runs first (needs read access to the runs folder, usually root):</p>
+<pre class="cmd">sudo ./n8web.py import</pre>
+{% if runs_dir %}<p class="muted small">Runs folder: <span class="mono">{{ runs_dir }}</span></p>{% endif %}
+</div>
+{% endblock %}

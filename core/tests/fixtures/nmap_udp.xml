@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<nmaprun><host><status state="up"/><address addr="10.70.0.10" addrtype="ipv4"/>
+<ports><port protocol="udp" portid="53"><state state="open"/><service name="domain"/><script id="dns-recursion" output="Recursion appears to be enabled"/></port>
+<port protocol="udp" portid="137"><state state="open"/><service name="netbios-ns"/></port></ports>
+<hostscript><script id="nbstat" output="NetBIOS name: DC01, NetBIOS user: &lt;unknown&gt;, NetBIOS MAC: 00:50:56:aa:bb:cc"/></hostscript></host>
+<host><status state="up"/><address addr="10.80.0.23" addrtype="ipv4"/>
+<ports><port protocol="udp" portid="161"><state state="open"/><service name="snmp"/></port>
+<port protocol="udp" portid="1434"><state state="open"/><service name="ms-sql-m"/></port></ports></host>
+</nmaprun>

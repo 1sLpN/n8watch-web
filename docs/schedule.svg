@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 742" width="1000" height="742" role="img" aria-label="Weekly schedule: what runs when and what for">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:#1f2328} .m{fill:#59636e} .t{font-size:13px} .s{font-size:11.5px} .h{font-size:20px;font-weight:600} .b{font-weight:600} .chip{font-size:11.5px;font-weight:600;fill:#fff}</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#59636e"/></marker></defs>
+<rect x="1" y="1" width="998" height="740" rx="14" fill="#ffffff" stroke="#d1d9e0"/>
+<text x="32" y="46" class="h">What runs when</text>
+<text x="32" y="70" class="t m">Default weekly schedule of scanner and console – all times are local and configurable.</text>
+<text x="340.0" y="116" class="t b" text-anchor="middle">Mon</text>
+<text x="436.0" y="116" class="t b" text-anchor="middle">Tue</text>
+<text x="532.0" y="116" class="t b" text-anchor="middle">Wed</text>
+<text x="628.0" y="116" class="t b" text-anchor="middle">Thu</text>
+<text x="724.0" y="116" class="t b" text-anchor="middle">Fri</text>
+<rect x="772" y="96" width="96" height="378" fill="#f6f8fa"/>
+<text x="820.0" y="116" class="t b" text-anchor="middle">Sat</text>
+<rect x="868" y="96" width="96" height="378" fill="#f6f8fa"/>
+<text x="916.0" y="116" class="t b" text-anchor="middle">Sun</text>
+<line x1="292" y1="96" x2="292" y2="474" stroke="#d1d9e0"/>
+<line x1="388" y1="96" x2="388" y2="474" stroke="#d1d9e0"/>
+<line x1="484" y1="96" x2="484" y2="474" stroke="#d1d9e0"/>
+<line x1="580" y1="96" x2="580" y2="474" stroke="#d1d9e0"/>
+<line x1="676" y1="96" x2="676" y2="474" stroke="#d1d9e0"/>
+<line x1="772" y1="96" x2="772" y2="474" stroke="#d1d9e0"/>
+<line x1="868" y1="96" x2="868" y2="474" stroke="#d1d9e0"/>
+<line x1="964" y1="96" x2="964" y2="474" stroke="#d1d9e0"/>
+<line x1="32" y1="126" x2="964" y2="126" stroke="#d1d9e0"/>
+<rect x="32" y="143" width="10" height="10" rx="2" fill="#0969da"/>
+<text x="50" y="152" class="t b">Host discovery</text>
+<text x="50" y="170" class="s m">which hosts are up, top-100 ports</text>
+<rect x="310.0" y="143.0" width="60" height="24" rx="12" fill="#0969da"/>
+<text x="340.0" y="159.0" class="chip" text-anchor="middle">10:30</text>
+<rect x="406.0" y="143.0" width="60" height="24" rx="12" fill="#0969da"/>
+<text x="436.0" y="159.0" class="chip" text-anchor="middle">10:30</text>
+<rect x="502.0" y="143.0" width="60" height="24" rx="12" fill="#0969da"/>
+<text x="532.0" y="159.0" class="chip" text-anchor="middle">10:30</text>
+<rect x="598.0" y="143.0" width="60" height="24" rx="12" fill="#0969da"/>
+<text x="628.0" y="159.0" class="chip" text-anchor="middle">10:30</text>
+<rect x="694.0" y="143.0" width="60" height="24" rx="12" fill="#0969da"/>
+<text x="724.0" y="159.0" class="chip" text-anchor="middle">10:30</text>
+<line x1="32" y1="184" x2="964" y2="184" stroke="#d1d9e0"/>
+<rect x="32" y="201" width="10" height="10" rx="2" fill="#0a3069"/>
+<text x="50" y="210" class="t b">Full scan</text>
+<text x="50" y="228" class="s m">all checks: SMB, LDAP, AD CS, MSSQL …</text>
+<rect x="502.0" y="201.0" width="60" height="24" rx="12" fill="#0a3069"/>
+<text x="532.0" y="217.0" class="chip" text-anchor="middle">10:00</text>
+<line x1="32" y1="242" x2="964" y2="242" stroke="#d1d9e0"/>
+<rect x="32" y="259" width="10" height="10" rx="2" fill="#8250df"/>
+<text x="50" y="268" class="t b">Weekly report</text>
+<text x="50" y="286" class="s m">HTML: this week vs. last – no scan</text>
+<rect x="598.0" y="259.0" width="60" height="24" rx="12" fill="#8250df"/>
+<text x="628.0" y="275.0" class="chip" text-anchor="middle">07:00</text>
+<line x1="32" y1="300" x2="964" y2="300" stroke="#d1d9e0"/>
+<rect x="32" y="317" width="10" height="10" rx="2" fill="#1a7f37"/>
+<text x="50" y="326" class="t b">HTML archive</text>
+<text x="50" y="344" class="s m">snapshot of the console incl. marks</text>
+<rect x="310.0" y="317.0" width="60" height="24" rx="12" fill="#1a7f37"/>
+<text x="340.0" y="333.0" class="chip" text-anchor="middle">06:00</text>
+<line x1="32" y1="358" x2="964" y2="358" stroke="#d1d9e0"/>
+<rect x="32" y="375" width="10" height="10" rx="2" fill="#59636e"/>
+<text x="50" y="384" class="t b">Worker</text>
+<text x="50" y="402" class="s m">runs queued scans, imports new runs</text>
+<rect x="300" y="375.0" width="656" height="24" rx="12" fill="#59636e" fill-opacity=".14" stroke="#59636e" stroke-opacity=".5"/>
+<text x="628.0" y="391.0" class="s" text-anchor="middle" fill="#59636e" style="fill:#1f2328">always on · checks every few seconds · new runs imported automatically</text>
+<line x1="32" y1="416" x2="964" y2="416" stroke="#d1d9e0"/>
+<rect x="32" y="433" width="10" height="10" rx="2" fill="#bc4c00"/>
+<text x="50" y="442" class="t b">Re-checks</text>
+<text x="50" y="460" class="s m">single hosts or findings, from the console</text>
+<rect x="300" y="433.0" width="656" height="24" rx="12" fill="none" stroke="#bc4c00" stroke-dasharray="6 5"/>
+<text x="628.0" y="449.0" class="s" text-anchor="middle">on demand, any time – operators start them on the Scans page</text>
+<line x1="32" y1="474" x2="964" y2="474" stroke="#d1d9e0"/>
+<text x="32" y="518" class="t b">How the results flow</text>
+<rect x="32" y="536" width="160" height="52" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+<text x="112.0" y="558" class="t b" text-anchor="middle">Scans</text>
+<text x="112.0" y="576" class="s m" text-anchor="middle">discovery · full · re-check</text>
+<path d="M196 562 H218" stroke="#59636e" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="224" y="536" width="160" height="52" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+<text x="304.0" y="558" class="t b" text-anchor="middle">Results folder</text>
+<text x="304.0" y="576" class="s m" text-anchor="middle">/var/lib/n8watch/runs</text>
+<path d="M388 562 H410" stroke="#59636e" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="416" y="536" width="160" height="52" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+<text x="496.0" y="558" class="t b" text-anchor="middle">Worker</text>
+<text x="496.0" y="576" class="s m" text-anchor="middle">imports into the database</text>
+<path d="M580 562 H602" stroke="#59636e" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="608" y="536" width="160" height="52" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+<text x="688.0" y="558" class="t b" text-anchor="middle">Console</text>
+<text x="688.0" y="576" class="s m" text-anchor="middle">current state, trends, marks</text>
+<path d="M772 562 H794" stroke="#59636e" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="800" y="536" width="160" height="52" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+<text x="880.0" y="558" class="t b" text-anchor="middle">HTML archive</text>
+<text x="880.0" y="576" class="s m" text-anchor="middle">weekly snapshot</text>
+<path d="M304.0 588 V618" stroke="#59636e" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="224.0" y="622" width="160" height="44" rx="10" fill="#ffffff" stroke="#8250df"/>
+<text x="304.0" y="641" class="t b" text-anchor="middle">Weekly report</text>
+<text x="304.0" y="658" class="s m" text-anchor="middle">…/n8watch/reports</text>
+<text x="400.0" y="648" class="s m">sent or filed without console access</text>
+<text x="32" y="702" class="s m">Times: the "office hours" preset of setup.sh. Timers start up to 5 min later (random delay); a missed run is not repeated.</text>
+<text x="32" y="720" class="s m">Change scan times in /etc/n8watch/scope.yaml (schedule:) or with setup.sh, the archive in worker.yaml (archive_weekday, archive_hour).</text>
+</svg>

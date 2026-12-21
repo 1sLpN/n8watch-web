@@ -1,0 +1,8 @@
+[14:01:59] INFO     Testing EPA enforcement level for MSSQL service at 10.80.0.37 on port 1433 as
+                    corp/audit
+[14:01:59] INFO     Server requires encryption (TDS_ENCRYPT_REQ)
+[14:01:59] DEBUG    Prereq check - encrypted path detected, attempting loginwith valid CBT (default)
+[14:01:59] DEBUG    Verbose error for determining EPA setting: (SQL01) Fehler bei der Anmeldung für
+                    den Benutzer "corp\audit".
+[14:01:59] DEBUG    Prereq failed with result: other; aborting EPA checks.
+[14:01:59] ERROR    Prereq check failed, check credentials and try again

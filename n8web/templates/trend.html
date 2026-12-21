@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Runs & trend{% endblock %}
+{% block pill %}{% set dx = t.last.exposure - t.first.exposure %}<span class="diffpill" style="{{ 'color:#ff8a96;border-color:rgba(255,70,90,.5)' if dx > 0 }}">{{ '▼' if dx < 0 else ('▲' if dx > 0 else '=') }} {{ dx|abs }} points · {{ t.label }}</span>{% endblock %}
+{% block main %}
+<div class="head">
+<div class="hero">
+  <div class="eyebrow">Runs &amp; trend{% if project %} · {{ project }}{% endif %}</div>
+  <h1>Internal network validation – trend</h1>
+  <div class="meta-row">
+    <div><span class="k">Period</span>{{ t.runs[0].started|day }} → {{ t.runs[-1].started|day }}</div>
+    <div><span class="k">Runs</span>{{ t.runs|length }} full · {{ n_rc }} re-checks</div>
+    <div><span class="k">Avg. runtime</span>{{ avg_rt }}</div>
+    <div><span class="k">Latest full run</span><a href="/report/{{ t.last.id }}">{{ t.last.started|dt }}</a></div>
+  </div>
+</div>
+<div class="filters" role="group" aria-label="Period">
+{% for k, v in periods.items() %}<a class="chip{{ ' on' if k == period }}" href="/trend?p={{ k }}">{{ v[0] }}</a>{% endfor %}
+</div>
+</div>
+
+<h2 class="sec">Key figures · {{ t.label }}</h2>
+<div class="kgrid">
+{% for k in t.kpis %}
+<div class="kc">
+  <div class="top"><span class="kv" style="color:{{ k.color }}">{{ k.v }}</span>
+  <svg viewBox="0 0 80 24" width="80" height="24" aria-hidden="true"><polyline points="{{ k.spark }}" fill="none" stroke="{{ k.color }}" stroke-width="1.6"></polyline></svg></div>
+  <span class="kl">{{ k.l }}</span><span class="kd" style="color:{{ k.dc }}">{{ k.d }}</span>
+</div>
+{% endfor %}
+</div>
+
+<h2 class="sec">Exposure score per run</h2>
+<section class="card">
+{{ chart1 }}
+<div class="legend">
+  <span><span class="cell" style="background:#ff9d3c"></span>Exposure score (highest group)</span>
+  {% for g in t.last.score.groups %}<span><span class="cell" style="background:{{ gcolor.get(g.key, '#76859e') }}"></span>{{ g.name }}: {{ g.score if g.score is not none else '–' }}</span>{% endfor %}
+  {% if t.marks %}<span style="color:#57b8ff">▲ fix done ({{ t.marks|map(attribute=0)|join(', ') }})</span>{% endif %}
+  <span>red band = high (≥ 75) · click a point to open the run</span>
+</div>
+</section>
+
+<div class="row">
+<section class="card wide">
+  <div class="head"><h2>Affected entries per run</h2><span class="legend"><span><span class="cell" style="background:#ff465a"></span>open</span><span><span class="cell" style="background:#ff9d3c"></span>review</span><span><span class="cell" style="background:#57b8ff"></span>info</span></span></div>
+  {{ chart2 }}
+</section>
+<section class="card">
+  <h2>Fixed vs. newly affected per run</h2>
+  <div class="list mono" style="font-size:11.5px">
+  {% for pr in t.pairs[1:] if t.pairs|length > 1 %}{% set r = t.runs[loop.index] %}
+  <div style="display:grid;grid-template-columns:52px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center">
+    <span class="muted">{{ r.started|short }}</span>
+    <span style="display:flex;justify-content:flex-end"><i style="display:block;height:10px;border-radius:2px;background:#56e0bf;width:{{ (pr.fixed / maxbar * 100)|round(1) }}%"></i></span>
+    <span style="display:flex;align-items:center;gap:6px"><i style="display:block;height:10px;border-radius:2px;background:#ff465a;width:{{ [pr.new / maxbar * 100, 1]|max|round(1) }}%"></i><span class="muted">−{{ pr.fixed }} / +{{ pr.new }}</span></span>
+  </div>
+  {% else %}<span class="muted">Needs at least two full runs.</span>
+  {% endfor %}
+  </div>
+  <div class="legend"><span><span class="cell" style="background:#56e0bf"></span>fixed entries</span><span><span class="cell" style="background:#ff465a"></span>newly affected</span></div>
+</section>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
+<div class="cardx good"><div class="lab2" style="color:var(--accent)">Biggest improvements</div>
+{% for fid, a, b in t.better %}<div class="mv"><a href="/findings/{{ fid }}" style="color:var(--ink)">{{ fid }} {{ titles.get(fid, '')|truncate(34) }}</a><b class="down">{{ a }} → {{ b }}</b></div>{% else %}<div class="muted small">none in this period</div>{% endfor %}
+</div>
+<div class="cardx bad"><div class="lab2" style="color:var(--crit)">Regressions</div>
+{% for fid, a, b in t.worse %}<div class="mv"><a href="/findings/{{ fid }}" style="color:var(--ink)">{{ fid }} {{ titles.get(fid, '')|truncate(34) }}</a><b class="up">{{ a }} → {{ b }}</b></div>{% else %}<div class="muted small">none in this period</div>{% endfor %}
+</div>
+<div class="cardx warn"><div class="lab2" style="color:var(--high)">Longest open</div>
+{% for fid, days in t.longest %}<div class="mv"><a href="/findings/{{ fid }}" style="color:var(--ink)">{{ fid }} {{ titles.get(fid, '')|truncate(34) }}</a><b style="color:var(--high)">{{ days }} d</b></div>{% else %}<div class="muted small">nothing open</div>{% endfor %}
+</div>
+</div>
+
+<h2 class="sec">History and runs <a href="/archive" class="small" style="margin-left:auto;font:12px var(--mono);letter-spacing:0;text-transform:none">HTML archive →</a></h2>
+<section class="card" style="padding:0">
+<div class="scroll"><table class="t rt" style="min-width:980px">
+<thead><tr><th scope="col" style="width:15%">Run</th><th scope="col" style="width:8%">Profile</th><th scope="col" style="width:6%" class="num">Hosts</th><th scope="col" style="width:10%">Exposure</th><th scope="col" style="width:6%" class="num">Open</th><th scope="col" style="width:7%" class="num">Review</th><th scope="col" style="width:8%" class="num">No finding</th><th scope="col" style="width:8%" class="num">Not checked</th><th scope="col" style="width:8%" class="num">Δ entries</th><th scope="col" style="width:9%">Runtime</th><th scope="col" style="width:15%">Status</th></tr></thead>
+<tbody>
+{% for r in table %}
+<tr{% if r.profile == 'test' %} style="background:rgba(87,184,255,.04)"{% endif %}>
+<th scope="row" class="mono" style="font-size:12px"><a href="/report/{{ r.id }}">{{ r.started|dt }}</a></th>
+<td style="{{ 'color:#57b8ff' if r.profile == 'test' }}">{{ 're-check' if r.profile == 'test' else r.profile }}</td>
+<td class="num">{{ r.n_hosts }}</td>
+<td>{% if r.profile == 'test' %}<span class="muted">–</span>{% else %}<span class="band-{{ r.band }}">{{ r.exposure }}</span>{% endif %}{% if r.d_exp is not none and r.profile != 'test' %} <span class="{{ 'down' if r.d_exp < 0 else ('up' if r.d_exp > 0 else 'muted') }}">{{ '%+d'|format(r.d_exp) if r.d_exp else '±0' }}</span>{% endif %}</td>
+{% if r.profile == 'test' %}<td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td>{% else %}
+<td class="num" style="color:#ff465a">{{ (r.c.get('OPEN') or [0])[0] }}</td>
+<td class="num" style="color:#ff9d3c">{{ (r.c.get('REVIEW') or [0])[0] }}</td>
+<td class="num" style="color:#56e0bf">{{ (r.c.get('RESOLVED') or [0])[0] }}</td>
+<td class="num">{{ (r.c.get('NOT_CHECKED') or [0])[0] + (r.c.get('MANUAL') or [0])[0] + (r.c.get('ERROR') or [0])[0] }}</td>{% endif %}
+<td class="num">{% if r.d_ent is not none and r.profile != 'test' %}<span class="{{ 'down' if r.d_ent < 0 else ('up' if r.d_ent > 0 else 'muted') }}">{{ '%+d'|format(r.d_ent) if r.d_ent else '±0' }}</span>{% else %}–{% endif %}</td>
+<td>{{ r.runtime }}</td>
+<td>{% if r.issue %}<span style="color:#ff9d3c">{{ r.issue }}</span>{% elif r.note %}<span class="muted">{{ r.note }}</span>{% else %}<span class="down">ok</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+</section>
+<div class="muted small mono">Click a run to open it as an n8watch report · re-checks change only the hosts and steps they ran – their effect is shown under Current state</div>
+{% endblock %}

@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.pyc
+
+# Real configuration and credentials never belong in the repository
+config/scope.yaml
+config/mitigations.yaml
+*.env
+creds*
+.pw-*
+auth-allowlist*.txt
+scope-*.yaml
+.nxc/
+
+# Run data and reports (they live under /var/lib/n8watch, in case they are created locally)
+runs/
+reports/
+inventory*.json
+result.json
+raw/
+*.bak.html
+*.bak-*
+*.new
+.lock
+security-results*.json
+it-results*.json
+*.tar.gz
+
+# Keys and certificates (e.g. a domain CA or TLS key copied here by mistake)
+*.key
+*.pem
+*.cer
+*.crt
+*.csr
+*.p12
+*.pfx
+
+# Release output (tools/release.sh)
+*.zip
+*.SHA256SUMS
+*.SHA256SUMS.asc
+*.gates.txt
+*.sbom.json
+*.security-results.json
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

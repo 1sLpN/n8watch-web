@@ -1,0 +1,8 @@
+SMB                      10.0.9.15       445    INFOPC           [*] Unix - Samba (name:INFOPC) (domain:corp) (signing:True) (SMBv1:None) (Null Auth:True)
+SMB                      10.0.9.15       445    INFOPC           [+] corp\: 
+SMB                      10.0.9.15       445    INFOPC           [*] Enumerated shares
+SMB                      10.0.9.15       445    INFOPC           Share           Permissions     Remark
+SMB                      10.0.9.15       445    INFOPC           -----           -----------     ------
+SMB                      10.0.9.15       445    INFOPC           public                          Infofreigabe  
+SMB                      10.0.9.15       445    INFOPC           IPC$                            IPC Service (Samba 4.15.13-Ubuntu)
+SMB                      10.0.9.16       445    WIN01            [-] corp\: STATUS_ACCESS_DENIED
