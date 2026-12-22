@@ -4,7 +4,9 @@
 
 <p align="center"><a href="https://github.com/1sLpN/n8watch-web/actions/workflows/ci.yml"><img src="https://github.com/1sLpN/n8watch-web/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a> <img src="https://img.shields.io/badge/license-AGPL--3.0-56e0bf?style=flat-square&labelColor=0a0e16" alt="License: AGPL-3.0"> <img src="https://img.shields.io/badge/python-3.13-57b8ff?style=flat-square&labelColor=0a0e16" alt="Python 3.13"></p>
 
-Web console for n8watch runs, **with the hardened n8watch core included** (`core/`). It lets you browse runs, findings and devices in the browser instead of opening one HTML report at a time, and runs scheduled and on-demand scans on a dedicated scanner host.
+n8watch-web is a read-only internal network and Active Directory audit with a web console, for a dedicated Kali Linux scanner host. It checks a fixed scope on a schedule or on demand for well-known weaknesses (SMB and LDAP signing, AD CS ESC1/6/8/16, cleartext services, legacy protocols, end-of-life systems …) and shows the current state of your network in the browser: findings, hosts, trend and fixes. The hardened n8watch core is included.
+
+It is meant for continuous, long-term monitoring by a team – not just in the gap between two penetration tests: re-check a host right after the fix, document accepted risks with an expiry date, and see what stuck, what came back and which new host has the same old problem. Sign-in works with Microsoft Entra ID and/or local accounts, and marks, scans and sign-ins end up in an audit log.
 
 This repository is the managed server product: the core in `core/` is the security-reviewed version (authentication allowlist, verified LDAPS with channel binding, protected install path, pinned tools, release gates – see [core/docs/HARDENING.md](core/docs/HARDENING.md)). It is tested and released together with the console – and it also works on its own: to run only the scanner (command line or timer, HTML reports as files), choose *Scanner only* in `sudo ./setup.sh` or see [core/README.md](core/README.md).
 
