@@ -215,6 +215,11 @@ core_installed()   { [[ -f $CORE/scripts/n8watch.py && -f $SCOPE ]]; }
 worker_installed() { [[ -f $WEBOPT/n8web.py && -f /etc/systemd/system/n8web-worker.service && -f $WORKERCFG ]]; }
 n8w()   { python3 -I "$CORE/scripts/n8watch.py" --config "$SCOPE" "$@"; }
 n8web() { local u; u=$(svc_user); [[ -n $u ]] || die "no web user found – install first"; runuser -u "$u" -- python3 -I "$WEBOPT/n8web.py" -c "$WEBCFG" "$@"; }
+refresh_units() {   # the timer services belong to the scanner version: rewrite the installed ones, leave the timers alone
+  compgen -G "/etc/systemd/system/n8watch-*.service" >/dev/null || return 0
+  if n8w install-schedule --refresh | sed 's/^/    /'; then ok "scan services brought to this version"
+  else warn "scan services not updated – run: sudo python3 -I $CORE/scripts/n8watch.py --config $SCOPE install-schedule --refresh"; fi
+}
 need_release() {
   [[ -f $HERE/deploy/install-core-worker.sh && -f $HERE/deploy/install-sso.sh && -f $HERE/core/install.sh ]] || die "run this wizard from the unpacked n8watch-web release folder"
   [[ $HERE != "$WEBOPT" ]] || die "you started the installed copy in $WEBOPT – start ./setup.sh from the unpacked release folder"
@@ -407,6 +412,7 @@ do_harden_scope() {
   title "Scope hardening (audit account allowlist, verified LDAPS)"
   core_installed || { err "install the scanner first"; return 1; }
   hint "The hardened core logs the audit account on only to hosts on an allowlist and talks LDAP only verified."
+  hint "Exception: the MSSQL EPA check logs on to every SQL instance in the scan scope (mssql_epa.only_allowlist: true restricts it)."
   local dc; dc=$(yget "$SCOPE" ad.dc_ip)
   if yesno "Set the allowlist (where the audit account may log on)?" y; then
     local nets; ask nets "Hosts/networks, comma-separated (the DC plus your server networks)" "${dc}" v_nets
@@ -825,6 +831,7 @@ do_update() {
     yesno "Update the scanner in $CORE to the release in $HERE now? (configuration and results stay)" y || return 0
     cp -a "$CORE" "$CORE.bak-$STAMP"; ok "backup $CORE.bak-$STAMP"
     cp -R "$HERE/core/." "$CORE/"; chown -R root:root "$CORE" && chmod -R go-w "$CORE"
+    refresh_units
     ok "$CORE updated – rollback: this menu, \"roll back to a backup\""; pause; return 0
   fi
   local u; u=$(svc_user); [[ -n $u ]] || die "web user not found (database folder)"
@@ -837,6 +844,7 @@ do_update() {
   cp -a "$CORE" "$CORE.bak-$STAMP"; ok "backup $CORE.bak-$STAMP"
   cp -R "$HERE/core/." "$CORE/"
   chown -R root:root "$CORE" && chmod -R go-w "$CORE"; ok "$CORE updated (root-owned, not writable by others)"
+  refresh_units
   title "Worker and console"
   ( cd "$HERE" && ./deploy/install-worker.sh "$u" )
   systemctl restart n8web-worker; wait_active n8web-worker || true

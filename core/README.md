@@ -56,7 +56,7 @@ the test that proves it: [docs/HARDENING.md](docs/HARDENING.md). Found a vulnera
 | `/etc/n8watch` | `scope.yaml`, `creds.env`, allowlist, domain CA | root-owned; `creds.env` 0600 regular file |
 | `/var/lib/n8watch` | scan data, history, reports | root-owned, else the run stops before writing |
 | `/var/log/n8watch` | `n8watch.log` (one line per run start/end) | 0600, for the SIEM |
-| `/run/n8watch` | password files, NetExec work folder (tmpfs) | 0700, removed after every run, on abort and by systemd |
+| `/run/n8watch` | password files, NetExec work folder (tmpfs) | 0700, one subfolder per timer unit; removed after every run, on abort and by systemd |
 | `/opt/RelayInformer`, `/opt/n8watch-tools/uv` | pinned external tools | built unprivileged, verified, then root-owned |
 
 **Credentials**
@@ -64,11 +64,14 @@ the test that proves it: [docs/HARDENING.md](docs/HARDENING.md). Found a vulnera
   `/run/n8watch`; certipy and RelayInformer get it on stdin (their getpass prompt, no terminal).
 - Masked everywhere: terminal, `run.log`, raw output, `result.json`, report. A final sweep masks it in every file of
   the run, also in files the tools write themselves.
-- `/run/n8watch` is removed at the end, on errors, Ctrl+C and SIGTERM; systemd removes it after a crash too.
+- The run's folder below `/run/n8watch` is removed at the end, on errors, Ctrl+C and SIGTERM; for timer runs systemd
+  removes it after a crash too. Every timer unit has its own folder, so one that ends never touches a running scan.
 
 **Where the account logs on** – `scope.include` = scan scope, `scope.exclude` = never touched,
 `ad.auth_scope` / `ad.auth_scope_file` = administratively maintained allowlist. Without it only `ad.dc_ip` gets a
 logon; the SMB banner only narrows the list. `ad.dc_ip` must be in scope. SSH check only with an allowlist.
+Exception: the MSSQL EPA check logs on to every SQL instance in the scan scope, also outside the allowlist, unless
+`mssql_epa.only_allowlist: true` is set.
 
 **Credential gate** – one logon at the DC before any other logon. A wrong password, a locked, disabled or expired
 account or no answer from the DC stops every further logon of the run; the report shows the reason.

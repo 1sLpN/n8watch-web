@@ -208,6 +208,24 @@ def main() -> int:
     check(_cf["status"] == "OPEN" and any("not verified in this run" in e for e in _cf["affected"])
           and _cf2["status"] == "RESOLVED" and not _cf2["affected"],
           "AUD-001: full run – a host that answered but was not covered keeps its last state ('not verified')")
+    # AUD-001: end-of-life computers from AD (entries without an address) need the AD data to be closed
+    _eol = "AD: OLD01 – Windows 7 6.1 (7601)"
+    def _adr(started, ad, aff):
+        return {"started": started, "live": ["10.0.0.5"], "targets": ["10.0.0.5"], "hosts": {"10.0.0.5": {"ports": {}}}, "ldap": ad,
+                "findings": [{"id": "NWATCH-038", "status": "OPEN" if aff else "RESOLVED", "affected": aff, "checked": ["10.0.0.5"]}]}
+    def _f38(m_):
+        return next(f_ for f_ in m_["data"]["findings"] if f_["id"] == "NWATCH-038")
+    _ab = _adr("2026-12-01T01:00:00", {"computers": []}, [_eol])
+    _m1 = _f38(_S.merge(_ab, [_adr("2026-12-02T10:00:00", None, [])], _catf))
+    _m2 = _f38(_S.merge(_ab, [_adr("2026-12-02T10:00:00", {"computers": []}, [])], _catf))
+    _an = _adr("2026-12-08T01:00:00", {"error": "no answer"}, [])
+    _cc = _S.carry(_an, {}, {"old": _ab}, _catf, {}, {"NWATCH-038": "old"})
+    _c3 = _f38(_cc)
+    _m3 = _f38(_S.merge(_cc["data"], [_adr("2026-12-09T10:00:00", {"computers": []}, [])], _catf, ckey=_cc["ckey"]))
+    check(_m1["affected"] == [_eol] and _m1["status"] == "OPEN" and _m2["status"] == "RESOLVED"
+          and _c3["status"] == "OPEN" and _c3["affected"] == [_eol + " · not verified in this run"]
+          and _m3["status"] == "RESOLVED" and not _m3["affected"],
+          "AUD-001: end-of-life computers from AD stay until a run with AD data closes them (re-check and full run)")
     # AUD-001 (retest): incomplete recheck (REVIEW, host not verified) keeps the known open entry
     _rv = _rc([])
     _rv["findings"][0].update(status="REVIEW", affected=["10.0.0.5:23 – no result (not verified)"], checked=[])
@@ -370,13 +388,13 @@ def main() -> int:
     check(jh["status"] == "done" and jh["run_id"], f"worker: run found from the core's header line too ({jh['status']}, {jh['error']})")
     # scheduled scans: systemctl show output -> state; shown on the Scans page (running, next, last)
     _show = ("Id=n8watch-discovery.timer\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
-             "NextElapseUSecRealtime=@1797846728\nLastTriggerUSec=@1797843128\nActiveEnterTimestamp=@1797000000\n\n"
+             "NextElapseUSecRealtime=@1797846728\nLastTriggerUSec=@1797843128\nInactiveExitTimestamp=@1797000000\n\n"
              "Id=n8watch-discovery.service\nLoadState=loaded\nUnitFileState=static\nActiveState=inactive\n"
-             "NextElapseUSecRealtime=\nLastTriggerUSec=\nActiveEnterTimestamp=@1797843128\n\n"
+             "NextElapseUSecRealtime=\nLastTriggerUSec=\nInactiveExitTimestamp=@1797843128\n\n"
              "Id=n8watch-full.timer\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
-             "NextElapseUSecRealtime=@1798016000\nLastTriggerUSec=0\nActiveEnterTimestamp=@1797000000\n\n"
-             "Id=n8watch-full.service\nLoadState=loaded\nUnitFileState=static\nActiveState=active\n"
-             "NextElapseUSecRealtime=\nLastTriggerUSec=\nActiveEnterTimestamp=@1797843600\n\n"
+             "NextElapseUSecRealtime=@1798016000\nLastTriggerUSec=0\nInactiveExitTimestamp=@1797000000\n\n"
+             "Id=n8watch-full.service\nLoadState=loaded\nUnitFileState=static\nActiveState=activating\n"
+             "NextElapseUSecRealtime=\nLastTriggerUSec=\nInactiveExitTimestamp=@1797843600\n\n"
              "Id=n8watch-report.timer\nLoadState=not-found\nUnitFileState=\nActiveState=inactive\n")
     _st = _J.parse_schedule(_show)
     with _wc:
@@ -385,7 +403,8 @@ def main() -> int:
     _sp = cl.get("/scans").text
     check([t["name"] for t in _st] == ["discovery", "full"] and _st[1]["running"] and not _st[0]["running"]
           and _st[0]["next"] and _st[1]["last"] is None
-          and "Scheduled scans" in _sp and "Full scan running since" in _sp and "● running since" in _sp,
+          and "Scheduled scans" in _sp and "Full scan running since" in _sp and "● running since" in _sp
+          and _st[1]["since"] == "2026-12-21T09:00:00+00:00" and "running since ?" not in _sp,
           "Scans page: scheduled scans – the running full scan, next and last runs; missing timers left out")
     with _wc:
         _wc.execute("INSERT OR REPLACE INTO meta VALUES ('schedule', ?)", (json.dumps({"checked": "x", "available": True, "timers": []}),))
@@ -663,6 +682,35 @@ def main() -> int:
           and r3.status_code == 401 and lp0.status_code == 200 and "Sign in with Microsoft" in lp0.text
           and 'name="password"' not in lp0.text and sc.post("/login", data={}).status_code in (403, 404),
           "SSO: without a valid ID token pages lead to the sign-in page (Entra only: no local form, no local sign-in)")
+    # the sign-in check goes by the routed path; the second check in front of every page holds on its own
+    from starlette.requests import Request as _Rq
+    crafted = [sc.get(u_, headers={"Host": h_}, follow_redirects=False).status_code for u_ in ("/findings", "/audit", "/api/runs")
+               for h_ in ("testserver:/login?", "testserver:443/static/?", "testserver/login?")]
+    _url = _Rq.url
+    _Rq.url = property(lambda s_: type("U", (), {"path": "/login", "query": "", "scheme": "https"})())     # as if the Host header decided
+    try:
+        forged = sc.get("/findings", follow_redirects=False).status_code
+    finally:
+        _Rq.url = _url
+    import inspect as _insp
+    from fastapi.routing import APIRoute as _AR
+    app_ = create_app(scfg)
+    anon = _A.Identity("", 0, ["anonymous"])
+    opened = []
+    for rt_ in [x for x in app_.routes if isinstance(x, _AR)]:
+        gate_ = next(d_.call for d_ in rt_.dependant.dependencies if d_.call.__name__ == "signed_in")
+        rq_ = _Rq({"type": "http", "route": rt_, "state": {"ident": anon}, "headers": []})
+        try:
+            _co = gate_(rq_)
+            if _insp.iscoroutine(_co):
+                _co.send(None)
+        except StopIteration:
+            opened.append(rt_.path)
+        except _A.Forbidden:
+            pass
+    check(all(c_ in (303, 400) for c_ in crafted) and forged == 303
+          and set(opened) == {"/login", "/logo.png", "/favicon.ico", "/oauth2/login", "/logout"},
+          f"sign-in: crafted Host headers open nothing ({sorted(set(crafted))}, {forged}); only {len(set(opened))} routes are open by name")
     page = sc.get("/findings", headers=hv)
     check(page.status_code == 200 and "alice@corp.local" in page.text and "viewer" in page.text, "SSO: viewer reads, name and role shown")
     sc.get("/devices/n%3APC-0123?f=NWATCH-001&tab=mark", headers=hv)

@@ -212,13 +212,39 @@ def _main() -> int:
     check(N.valid_calendar("Sun *-*-* 01:00:00") and not N.valid_calendar("Sun 01:00\nExecStartPre=/bin/sh"),
           "schedule: calendar with a line break refused")
     check(all(x in N.UNIT for x in ("N8WATCH_STRICT=1", "UMask=0077", "NoNewPrivileges=yes", " -I ", "ProtectSystem=strict",
-                                    "RuntimeDirectory=n8watch", "CapabilityBoundingSet=CAP_NET_RAW", "ProtectHome=yes")),
+                                    "RuntimeDirectory=n8watch/{name}", "CapabilityBoundingSet=CAP_NET_RAW", "ProtectHome=yes")),
           "systemd unit hardened (strict FS, tmpfs runtime, capability set)")
     bad_vals = ["/opt/n8 watch", "/etc/x\nExecStartPre=/bin/sh", "/etc/%h", "/etc/$X", "relative/path", "/etc/a;b", "/opt/../etc"]
     ok_vals = all(_raises(N.unit_value, v) for v in bad_vals) and N.unit_value("/opt/n8watch/scripts/n8watch.py")
     unit = N.render_unit("full", "run --profile full", "/etc/nightwatch/scope.yaml", {"output_dir": "/var/lib/nightwatch"})
     check(ok_vals and "ReadWritePaths=/var/lib/nightwatch" in unit and _raises(N.render_unit, "full", "run; rm", "/etc/x", {"output_dir": "/x"}),
           "SEC-040 every value interpolated into a unit is validated")
+
+    # systemd removes a unit's RuntimeDirectory whenever that unit ends: no two units may share one (or nest them)
+    jobsU = {"discovery": "run --profile discovery", "full": "run --profile full", "report": "report --days 7"}
+    unitsU = {n: N.render_unit(n, a, "/etc/n8watch/scope.yaml", {"output_dir": "/var/lib/n8watch"}) for n, a in jobsU.items()}
+    rtdirs = [ln.split("=", 1)[1] for u in unitsU.values() for ln in u.splitlines() if ln.startswith("RuntimeDirectory=")]
+    check(sorted(rtdirs) == sorted(f"n8watch/{n}" for n in C.UNIT_RUNTIMES) and set(jobsU) == set(C.UNIT_RUNTIMES),
+          "every timer unit has its own runtime folder (one that ends cannot remove another run's files)")
+    if root:
+        sysd = tmp / "systemd"
+        sysd.mkdir()
+        for fn in ("n8watch-full.service", "n8watch-full.timer"):
+            (sysd / fn).write_text("old\n")
+        keep, callsU = (N.SYSTEMD_DIR, N.trusted_problems, N.subprocess.run), []
+        N.SYSTEMD_DIR, N.trusted_problems = sysd, lambda *_: []
+        N.subprocess.run = lambda cmd, **_: callsU.append(cmd)
+        try:
+            rcU = N.cmd_install_schedule({"output_dir": "/var/lib/n8watch", "schedule": {}},
+                                         type("A", (), {"config": "/etc/n8watch/scope.yaml", "refresh": True}))
+        finally:
+            N.SYSTEMD_DIR, N.trusted_problems, N.subprocess.run = keep
+        check(rcU == 0 and (sysd / "n8watch-full.service").read_text() == unitsU["full"]
+              and (sysd / "n8watch-full.timer").read_text() == "old\n" and len(list(sysd.iterdir())) == 2
+              and callsU == [["systemctl", "daemon-reload"]],
+              "install-schedule --refresh: installed services rewritten, timers untouched, nothing new enabled")
+    else:
+        skip("install-schedule --refresh – needs root")
 
     # SEC-027: secret files have random names, owner-only, never the same name for the same password
     a, b = C.secret_file(tmp / "s", "pw1"), C.secret_file(tmp / "s", "pw1")
@@ -371,6 +397,53 @@ else:
     check("10.30.0.20" in (sk or {}).get("auth_skipped", []),
           "MSSQL EPA: every instance in scope by default; mssql_epa.only_allowlist restricts it to the allowlist")
     calls = [json.loads(x) for x in tlog.read_text().splitlines()]
+    # time budget: a used-up budget starts no further logon; every host gets its first instance tested first
+    mono, tick = C.time.monotonic, iter([0, 0, 30, 3600] + [3600] * 50)
+    tg = [{"ip": "10.30.0.20", "port": p_} for p_ in (1433, 1434, 1435)] + [{"ip": "10.30.0.21", "port": 1433}]
+
+    class _RB:
+        def run(self, name, *a_, **k_):
+            ran.append(name)
+            return "EPA setting"
+
+        def log(self, *_):
+            pass
+    ran: list = []
+    old_rb = C.relayinformer_broken
+    C.time.monotonic, C.relayinformer_broken = (lambda: next(tick)), (lambda _t: None)
+    try:
+        bud = C.mssql_epa(_RB(), cfgR, {"AUDIT_USER": "svc", "AUDIT_PASS": pwx}, {"targets": tg, "out_of_scope": []})
+    finally:
+        C.time.monotonic, C.relayinformer_broken = mono, old_rb
+    check(ran == ["relayinformer_10.30.0.20_1433", "relayinformer_10.30.0.21_1433"] and len(bud["results"]) == 2
+          and bud["budget_hit"] == {"done": 2, "total": 4}, "MSSQL EPA: time budget stops the step, first instance of every host first")
+    import socket as _so
+    import threading as _th
+    udp_ = _so.socket(_so.AF_INET, _so.SOCK_DGRAM)
+    udp_.bind(("127.0.0.1", 0))
+    real_so, port_ = C.socket.socket, udp_.getsockname()[1]
+
+    def _answer():
+        _q, who_ = udp_.recvfrom(16)
+        body = ";;".join(f"ServerName;X;InstanceName;{n_};IsClustered;No;Version;15.0;tcp;{p_}" for n_, p_ in
+                         (("A", "99999"), ("B", "\u00b2"), ("C", "9" * 5000), ("D", "50001"))).encode("latin-1") + b";;"
+        udp_.sendto(b"\x05" + len(body).to_bytes(2, "little") + body, who_)
+    _th.Thread(target=_answer, daemon=True).start()
+
+    class _S(real_so):
+        def sendto(self, d_, a_):
+            return super().sendto(d_, (a_[0], port_))
+
+        def connect(self, a_):
+            return super().connect((a_[0], port_))
+    C.socket.socket = _S
+    try:
+        sb = C.sql_browser(C.Runner(rawR, log=lambda *_: None), ["127.0.0.1"], tries=1)
+    finally:
+        C.socket.socket = real_so
+        udp_.close()
+    check([i_["port"] for i_ in sb.get("127.0.0.1", [])] == [50001],
+          "SQL Browser: invalid ports in an answer are skipped, valid instances stay")
     check(len(calls) == 2 and all(pwx not in c["cmdline"] and pwx not in " ".join(c["argv"]) for c in calls)
           and all("-p" not in c["argv"] and "--password" not in c["argv"] for c in calls),
           "SEC-016/017 certipy and RelayInformer: no password in /proc/<pid>/cmdline or argv")
@@ -518,6 +591,19 @@ else:
         except SystemExit:
             check(True, "runtime base as symlink refused")
         shutil.rmtree(rt)
+        # timer unit: its own RuntimeDirectory; leftovers of every kind of run are purged at the next start
+        ud = rtb / "full"
+        ud.mkdir(mode=0o700)
+        os.environ["RUNTIME_DIRECTORY"] = str(ud)
+        try:
+            ru = C.make_runtime(cfgRT)
+            os.environ["RUNTIME_DIRECTORY"] = "/run/something-else"
+            rm_ = C.make_runtime(cfgRT)
+        finally:
+            del os.environ["RUNTIME_DIRECTORY"]
+        check(ru.parent == ud and rm_.parent == rtb, "SEC-026 a timer run keeps its secrets in the folder of its own unit")
+        check(set(C.purge_runtime(cfgRT)) == {str(ru), str(rm_)} and not ru.exists() and not rm_.exists() and ud.is_dir(),
+              "SEC-026 leftovers of killed runs purged, in the base and in the unit folders")
     else:
         skip("SEC-026 runtime folder below /run/nightwatch – needs root")
     probe = tmp / "sigterm.py"

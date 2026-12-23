@@ -204,7 +204,9 @@ krbtgt fallback chain: `pwdLastSet` → if 0: replication metadata of `unicodePw
 ### mssql – instances and EPA
 1. Instances from: TCP 1433 in the port scan, SQL Browser (one 1-byte `CLNT_UCAST_EX` packet to UDP 1434 per host),
    `MSSQLSvc` SPNs (outside the scope → listed, not tested). Every instance in the scan scope is tested;
-   `mssql_epa.only_allowlist: true` limits the logons to `ad.auth_scope`.
+   `mssql_epa.only_allowlist: true` limits the logons to `ad.auth_scope`. At most 16 instances per host are taken from
+   what the host itself reports; `mssql_epa.budget_minutes` (default 60) limits the step. What was not tested is listed
+   and keeps its last state.
 2. Per instance RelayInformer: TDS prelogin + up to 3 Windows logons of the audit account (normal, wrong/missing
    channel binding with TLS, wrong/missing service binding without TLS). No relay, no database permissions.
 - **Traces:** SQL error log 18452/18456 with random host/program names, 4776 at the DC.

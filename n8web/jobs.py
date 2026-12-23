@@ -283,7 +283,8 @@ def _unix(v: str) -> str | None:
 
 def parse_schedule(show: str) -> list[dict]:
     """Output of `systemctl show --timestamp=unix -p Id,… <timers and services>` (blocks separated by empty lines)
-    -> [{name, next, last, running, since}] for the n8watch timers that exist."""
+    -> [{name, next, last, running, since}] for the n8watch timers that exist. The services are Type=oneshot: while
+    they run they are "activating", ActiveEnterTimestamp is never set – InactiveExitTimestamp is the start."""
     units: dict = {}
     for block in show.strip().split("\n\n"):
         kv = dict(ln.split("=", 1) for ln in block.splitlines() if "=" in ln)
@@ -299,7 +300,7 @@ def parse_schedule(show: str) -> list[dict]:
         running = sv.get("ActiveState") in ("active", "activating", "deactivating")
         out.append({"name": name, "enabled": t.get("UnitFileState") == "enabled",
                     "next": _unix(t.get("NextElapseUSecRealtime", "")), "last": _unix(t.get("LastTriggerUSec", "")),
-                    "running": running, "since": _unix(sv.get("ActiveEnterTimestamp", "")) if running else None})
+                    "running": running, "since": _unix(sv.get("InactiveExitTimestamp", "")) if running else None})
     return out
 
 
@@ -307,7 +308,7 @@ def schedule_tick(con, log=print) -> None:
     """Read the state of the n8watch timers from systemd (read only) and keep it for the Scans page."""
     units = [f"n8watch-{n}.{k}" for n in SCHEDULE_UNITS for k in ("timer", "service")]
     rc, txt = _systemctl("show", "--timestamp=unix", "-p",
-                         "Id,LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec,ActiveEnterTimestamp",
+                         "Id,LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec,InactiveExitTimestamp",
                          *units)
     val = {"checked": _now(), "available": rc == 0, "timers": parse_schedule(txt) if rc == 0 else []}
     with con:

@@ -71,7 +71,9 @@ def auth_allowed(ip: str, cfg: dict, smb_banner: dict | None = None, member: boo
     the administratively maintained allowlist of hosts/networks where credentials may be used.
     - always inside the scan scope and never excluded;
     - the configured DC (ad.dc_ip) always;
-    - every other host only if it is in the allowlist – without an allowlist no other host gets a logon;
+    - every other host only if it is in the allowlist – without an allowlist no other host gets a logon.
+      Exception: the MSSQL EPA check does not ask this function unless mssql_epa.only_allowlist is true – by default
+      it logs on to every SQL instance in the scan scope;
     - additionally (ad.auth_members_only, default) the SMB banner must report the audit domain. The banner is
       unauthenticated, so it only ever narrows the allowlist, it never replaces it."""
     ad = cfg.get("ad") or {}
@@ -105,6 +107,7 @@ def tool_env(extra: dict | None = None) -> dict:
 
 
 RUNTIME_BASE = "/run/n8watch"
+UNIT_RUNTIMES = ("discovery", "full", "report")     # RuntimeDirectory=n8watch/<name> of the timer units
 MAX_OUTPUT = 64 * 1024 * 1024          # bytes per tool call kept in memory / on disk; more = call stopped
 
 
@@ -112,12 +115,21 @@ def runtime_base(cfg: dict | None = None) -> Path:
     return Path(((cfg or {}).get("paths") or {}).get("runtime") or RUNTIME_BASE)
 
 
+def unit_runtime(base: Path) -> Path | None:
+    """The RuntimeDirectory of the systemd unit this process runs in, if it is a folder directly below base.
+    systemd removes it when that unit ends, so every unit has its own – never the shared base folder."""
+    d = Path(os.environ.get("RUNTIME_DIRECTORY") or "/")
+    return d if d.parent == base and d.name not in ("", ".", "..") else None
+
+
 def make_runtime(cfg: dict | None = None, prefix: str = "run-") -> Path:
     """Private folder for everything secret during a run: password files, the NetExec work folder (its database
     stores credentials in cleartext), rpcclient auth file. As root: below /run/n8watch (tmpfs – never on disk,
-    gone after a reboot), the base folder root-owned 0700, no symlink. Otherwise a 0700 temp folder (tests)."""
+    gone after a reboot), in a timer unit below its own /run/n8watch/<unit>; that folder root-owned 0700,
+    no symlink. Otherwise a 0700 temp folder (tests)."""
     import tempfile
     base = runtime_base(cfg)
+    base = unit_runtime(base) or base
     if os.geteuid() == 0 and base.parent.is_dir():
         base.mkdir(mode=0o700, exist_ok=True)
         st = os.lstat(base)
@@ -134,10 +146,13 @@ def purge_runtime(cfg: dict | None = None, prefix: str = "run-") -> list[str]:
     """Leftovers of runs that were killed hard (kill -9, power cut). Only called while holding the run lock."""
     base = runtime_base(cfg)
     out = []
-    if os.geteuid() == 0 and base.is_dir() and not base.is_symlink():
-        for d in base.glob(prefix + "*"):
-            shutil.rmtree(d, ignore_errors=True)
-            out.append(str(d))
+    if os.geteuid() == 0:
+        for b in (base, *(base / u for u in UNIT_RUNTIMES)):
+            if b.is_symlink() or not b.is_dir():
+                continue
+            for d in b.glob(prefix + "*"):
+                shutil.rmtree(d, ignore_errors=True)
+                out.append(str(d))
     return out
 
 
@@ -1050,6 +1065,7 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
             a = r.run("nxc_smb_auth_dc", [nxc, "smb", dc, "-u", user, "-p", pw, "-d", dom], redact=[pw])
             data["ntlm_auth_ok"] = bool(parse_nxc_success(a, "SMB"))
             data["ntlm_auth_raw"] = a[-500:]
+        queried = []            # AUD-001: per session query, the hosts that really answered it (logon worked)
         if dc and cfg.get("checks", {}).get("ntlm_reflection") and smb_hosts.stat().st_size:
             refl = r.run("nxc_smb_ntlm_reflection", [nxc, "smb", str(smb_hosts), "-u", user, "-p", pw, "-d", dom,
                                                      "-M", "ntlm_reflection"], redact=[pw])
@@ -1063,15 +1079,21 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
                 s = r.run_each("nxc_smb_sessions", [nxc, "smb", "{host}", "-u", user, "-p", pw, "-d", dom,
                                                     "--sessions"], hosts, redact=[pw], **each)
                 data["sessions"] = parse_nxc_sessions(s)
+                queried.append(set(parse_nxc_success(s, "SMB")) | set(data["sessions"]))
             else:
-                ss = netsessionenum(r, smb_hosts.read_text().split(), user, pw, dom)
+                answered: set = set()
+                ss = netsessionenum(r, smb_hosts.read_text().split(), user, pw, dom, answered)
                 if ss is not None:
                     data["sessions"] = ss
+                    queried.append(answered)
             # logged-on users via the remote registry (HKEY_USERS) – read only
             if nxc_supports(nxc, "smb", "--reg-sessions"):
                 rs = r.run_each("nxc_smb_reg_sessions", [nxc, "smb", "{host}", "-u", user, "-p", pw, "-d", dom,
                                                          "--reg-sessions"], hosts, redact=[pw], **each)
                 data["reg_sessions"] = parse_nxc_reg_sessions(rs)
+                queried.append(set(parse_nxc_success(rs, "SMB")) | set(data["reg_sessions"]))
+        if queried:
+            data["sessions_checked"] = sorted(set.intersection(*queried))
         if cfg.get("checks", {}).get("ssh_domain_creds") and ssh_hosts.stat().st_size:
             # SSH sends the password itself to the server: only to hosts in an explicit ad.auth_scope
             if not cfg["ad"].get("auth_scope"):
@@ -1088,9 +1110,10 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
     return data
 
 
-def netsessionenum(r: Runner, hosts: list[str], user: str, pw: str, dom: str) -> dict | None:
+def netsessionenum(r: Runner, hosts: list[str], user: str, pw: str, dom: str, answered: set | None = None) -> dict | None:
     """NetrSessionEnum (level 10) via \\pipe\\srvsvc with the audit account – read only.
-    Result: {ip: ["\\\\client user", …]} for hosts that hand out sessions to regular domain users."""
+    Result: {ip: ["\\\\client user", …]} for hosts that hand out sessions to regular domain users.
+    answered (if given) collects the hosts with a clear answer: sessions listed, or the query refused (access denied)."""
     try:
         from impacket.dcerpc.v5 import srvs, transport
     except ImportError:
@@ -1125,6 +1148,8 @@ def netsessionenum(r: Runner, hosts: list[str], user: str, pw: str, dom: str) ->
             lines.append(line)
             if ent is not None:
                 res[ip] = ent
+            if answered is not None and (ent is not None or re.search(r"access_denied", line, re.I)):
+                answered.add(ip)
     write_private((r.raw / "netsessionenum.txt"), "\n".join(lines) + "\n")
     if r.ui:
         r.ui.cmd_end("netsessionenum", time.time() - t0)
@@ -1753,7 +1778,8 @@ def sql_browser(r: Runner, hosts: list[str], tries: int = 2, timeout: float = 1.
                 for block in txt.split(";;"):
                     f = block.split(";")
                     kv = {f[i].lower(): f[i + 1] for i in range(0, len(f) - 1, 2)}
-                    if kv.get("tcp"):
+                    # untrusted answer: only real port numbers (the list itself is limited in mssql_instances)
+                    if re.fullmatch(r"[0-9]{1,5}", kv.get("tcp") or "") and 1 <= int(kv["tcp"]) <= 65535:
                         out.append({"instance": kv.get("instancename", ""), "port": int(kv["tcp"]),
                                     "version": kv.get("version", "")})
                 return ip, out, txt
@@ -1778,14 +1804,36 @@ def sql_browser(r: Runner, hosts: list[str], tries: int = 2, timeout: float = 1.
     return res
 
 
+MSSQL_MAX_REPORTED = 16         # instances per host taken from what the host itself reports (SQL Browser)
+MSSQL_BUDGET_MINUTES = 60       # default for mssql_epa.budget_minutes
+
+
 def mssql_instances(data: dict, cfg: dict) -> dict:
     """Collects MSSQL instances from the port scan, SQL Browser (ms-sql-info) and AD SPNs.
-    -> {"targets": [{ip, port, sources}], "out_of_scope": [...], "unresolved": [...]}"""
+    A host's own answer can list any number of ports: at most MSSQL_MAX_REPORTED of them are taken per host, the rest
+    is counted in "capped" (the host then counts as not completely checked).
+    -> {"targets": [{ip, port, sources}], "out_of_scope": [...], "unresolved": [...], "capped": {ip: number}}"""
     inc, exc = cfg["scope"]["include"], cfg["scope"].get("exclude") or []
     found: dict = {}
 
+    reported: dict = {}         # ip -> ports known only from the host's own answer
+    capped: dict = {}
+
     def add(ip, port, src):
-        found.setdefault((ip, int(port)), set()).add(src)
+        if 1 <= int(port) <= 65535:
+            found.setdefault((ip, int(port)), set()).add(src)
+
+    def add_reported(ip, port, src):
+        port = int(port)
+        if not 1 <= port <= 65535:
+            return
+        mine = reported.setdefault(ip, set())
+        if (ip, port) not in found:
+            if len(mine) >= MSSQL_MAX_REPORTED:
+                capped.setdefault(ip, set()).add(port)
+                return
+            mine.add(port)
+        add(ip, port, src)
 
     for ip, h in (data.get("hosts") or {}).items():
         for p, info in h.get("ports", {}).items():
@@ -1796,11 +1844,11 @@ def mssql_instances(data: dict, cfg: dict) -> dict:
         texts = list(h.get("hostscripts", {}).values())
         texts += [s for pi in h.get("ports", {}).values() for s in pi.get("scripts", {}).values()]
         for t in texts:
-            for m in re.finditer(r"TCP port:\s*(\d+)", t):
-                add(ip, m.group(1), "sql-browser")
+            for m in re.finditer(r"TCP port:\s*([0-9]{1,5})\b", t):
+                add_reported(ip, m.group(1), "sql-browser")
     for ip, insts in (data.get("sql_browser") or {}).items():
         for i in insts:
-            add(ip, i["port"], f"sql-browser:{i['instance'] or 'MSSQLSERVER'}")
+            add_reported(ip, i["port"], f"sql-browser:{i['instance'] or 'MSSQLSERVER'}")
     oos, unres = [], []
     for host, port in parse_mssql_spns((data.get("ldap") or {}).get("mssql_spns", [])):
         try:
@@ -1815,7 +1863,8 @@ def mssql_instances(data: dict, cfg: dict) -> dict:
                 oos.append(f"{host}:{port} ({ip})")
     targets = [{"ip": ip, "port": port, "sources": sorted(src)}
                for (ip, port), src in sorted(found.items(), key=lambda x: (ipaddress.ip_address(x[0][0]), x[0][1]))]
-    return {"targets": targets, "out_of_scope": sorted(set(oos)), "unresolved": sorted(set(unres))}
+    return {"targets": targets, "out_of_scope": sorted(set(oos)), "unresolved": sorted(set(unres)),
+            "capped": {ip: n for ip, ps in capped.items() if (n := sum((ip, p) not in found for p in ps))}}
 
 
 def relayinformer_broken(text: str) -> str | None:
@@ -1898,7 +1947,24 @@ def mssql_epa(r: Runner, cfg: dict, creds: dict, inst: dict, smb_banner: dict | 
                "outside ad.auth_scope or not in the domain" if smb_banner else
                "outside ad.auth_scope, or no SMB banner to confirm domain membership (ad.auth_members_only – run the smb step too)")
         r.log(f"  · MSSQL EPA: no logon to {len(inst['auth_skipped'])} host(s) {why}")
+    if inst.get("capped"):
+        r.log(f"  ! {len(inst['capped'])} host(s) report more than {MSSQL_MAX_REPORTED} instances – the rest is not tested: "
+              + ", ".join(sorted(inst["capped"])[:8]))
+    # time budget for the whole step; the first instance of every host comes first, so that one host with many
+    # (or stalling) instances does not keep the others from being tested
+    nth: dict = {}
+    order = []
     for t in ok_t:
+        nth[t["ip"]] = nth.get(t["ip"], 0) + 1
+        order.append((nth[t["ip"]], len(order), t))
+    budget = int(ec.get("budget_minutes", MSSQL_BUDGET_MINUTES)) * 60
+    t0 = time.monotonic()
+    for i, (_n, _i, t) in enumerate(sorted(order, key=lambda x: x[:2])):
+        if time.monotonic() - t0 >= budget:
+            inst = {**inst, "budget_hit": {"done": i, "total": len(order)}}
+            r.log(f"  ! MSSQL EPA: time budget of {budget // 60} min used up – {i}/{len(order)} instances tested, "
+                  "the rest is listed as not tested")
+            break
         # no --password: RelayInformer then asks with getpass, which reads stdin without a terminal
         txt = r.run(f"relayinformer_{t['ip']}_{t['port']}",
                     cmd + ["-v", "mssql", "--target", t["ip"], "--port", str(t["port"]),

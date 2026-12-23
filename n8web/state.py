@@ -97,9 +97,11 @@ def unchecked(run: dict, lastfull: dict, gone: set) -> dict:
     return out
 
 
-def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict], partial: dict | None = None) -> dict:
+def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict], partial: dict | None = None,
+          ad: dict | None = None) -> dict:
     """base = run dict (not changed). missing = {device key: {"state": id of its last known state, "since": date}} –
     devices the base run did not reach. states = {state id: merged run dict (its last full run + later re-checks)}.
+    ad = {finding id: state id}: last state that had the AD data the base run lacks (changes.ad_checked).
     -> {"data": base + carried entries, "ckey": {(fid, entry): device key}, "carried": {key: {"since", "fids"}},
         "notes": {fid: [text]}}"""
     import changes  # n8watch
@@ -162,6 +164,25 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
                 if f["id"] not in c["fids"]:
                     c["fids"].append(f["id"])
                 notes.setdefault(f["id"], []).append(f"◌ {label} not seen since {since} – last known state counts")
+    for fid, sid in (ad or {}).items():                    # AUD-001: entries from AD that the base run did not verify
+        f = next((x for x in (states.get(sid) or {}).get("findings", []) if x["id"] == fid), None)
+        b = fmap.get(fid)
+        if not f or not b or f.get("status") not in ("OPEN", "REVIEW") or b.get("status") not in CHECKED \
+                or b.get("v", 1) != f.get("v", 1):
+            continue
+        n = 0
+        for e in f.get("affected") or []:
+            k = changes._key(e, {})
+            if not k.startswith("x:"):
+                continue
+            text = f"{changes.CARRIED.sub('', e)} · not verified in this run"
+            if text not in b.setdefault("affected", []):
+                b["affected"].append(text)
+                ckey[(fid, text)] = k
+                n += 1
+        if n:
+            b["status"] = min((x for x in (b.get("status"), f["status"]) if x in RANK), key=RANK.get)
+            notes.setdefault(fid, []).append(f"◐ {n} AD entries not verified in this run – last known state counts")
     return {"data": cur, "ckey": ckey, "carried": carried, "notes": notes}
 
 
@@ -207,6 +228,7 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
             else:
                 cov_f = covered
             b = fmap.get(fid)
+            ad_ok = changes.ad_checked(t, fid)     # AUD-001: without AD data the entries from AD stay
             if b is None:
                 b = {"id": fid, "status": "NOT_CHECKED", "affected": [], "note": "", "method": ""}
                 cur.setdefault("findings", []).append(b)
@@ -244,7 +266,9 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
                 if k[2:] in base_conf and eip and eip not in chk_ips:
                     return False                    # the name was on several addresses: this one must be checked
                 return bool(tips) and set(tips) <= chk_ips and (not eip or changes.same_asset(cur, eip, t, tips[0]))
-            keep = [x for x, k in okey.items() if not ((k in cov_f and confirmed(x, k)) or k.startswith("x:"))]
+            keep = [x for x, k in okey.items() if not ((k in cov_f and confirmed(x, k)) or (k.startswith("x:") and ad_ok))]
+            if "checked" in b:                     # the history shows what this check covered by now
+                b["checked"] = sorted(set(b["checked"] or []) | chk_ips)
             old_here = {alias.get(okey[x], okey[x]) for x in old if x not in keep}
             now_here = {nkey[x] for x in new_here}
             touched = sorted(old_here | now_here)
@@ -271,6 +295,8 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
                 cur.setdefault("nxc", {}).setdefault("smb", {})[ip] = tsmb[ip]
             if tnames.get(ip):
                 names[ip] = tnames[ip]
+        if changes.ad_checked(t, "NWATCH-038"):
+            cur["_ad_checked"] = True
         live |= reached
         events.append(ev)
     cur["live"] = sorted(live, key=lambda x: (0, int(ipaddress.ip_address(x)), "") if _isip(x) else (1, 0, x))

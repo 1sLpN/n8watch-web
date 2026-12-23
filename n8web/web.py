@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -207,7 +207,13 @@ def create_app(cfg: dict) -> FastAPI:
                        SCHED_LABEL={"discovery": "Discovery", "full": "Full scan", "report": "Weekly report"})
     env.filters['person'] = lambda u: person(u)
 
-    app = FastAPI(title="n8watch-web", docs_url=None, redoc_url=None, openapi_url=None)
+    async def signed_in(request: Request):
+        """Second check, independent of the middleware: every page needs a signed-in user (viewer or higher), except
+        the routes that are open by name."""
+        if getattr(request.scope.get("route"), "path", None) not in OPEN + ("/oauth2/login", "/logout"):
+            request.state.ident.require("view")
+
+    app = FastAPI(title="n8watch-web", docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(signed_in)])
     # only requests for the configured host names (no DNS rebinding, no foreign Host headers)
     from starlette.middleware.trustedhost import TrustedHostMiddleware
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(cfg.get("allowed_hosts") or ["127.0.0.1", "localhost", "::1"]))
@@ -243,7 +249,8 @@ def create_app(cfg: dict) -> FastAPI:
             if hit:
                 ident = A.Identity(f"local:{hit[0]}", LEVEL.get(hit[1], 1), ["local-account"])
         if ident is None:
-            path = request.url.path
+            # the path the router uses – request.url is built from the Host header, which the client controls
+            path = request.scope["path"]
             if path in OPEN or path.startswith("/static/") or (use_entra and path == "/oauth2/login"):
                 ident = A.Identity("", 0, ["anonymous"])
             elif request.method in ("GET", "HEAD"):
@@ -437,6 +444,7 @@ def create_app(cfg: dict) -> FastAPI:
     @lru_cache(maxsize=4)
     def carried_base(base_id, _rsig, _imp):
         """Base run + the last known state of the devices it did not reach (not retired)."""
+        import changes  # n8watch
         from . import state
         b = run_row(base_id)
         present = state.device_keys(data(base_id))
@@ -449,9 +457,15 @@ def create_app(cfg: dict) -> FastAPI:
             since[r["device"]] = r["started"]
         missing = {k: {"state": sid, "since": since[k]} for k, sid in lastfull.items() if k not in present and k not in gone}
         partial = state.unchecked(data(base_id), lastfull, gone)       # AUD-001: answered, but not covered
+        ad = {}                                                        # AUD-001: base run without the AD data
+        if not changes.ad_checked(data(base_id), "NWATCH-038"):
+            fr = full_runs()
+            sid = next((x for x in reversed(fr[:fr.index(base_id)]) if changes.ad_checked(data(x), "NWATCH-038")), None)
+            if sid:
+                ad["NWATCH-038"] = sid
         states = {sid: known_state(sid, b["started"])
-                  for sid in {v["state"] for v in missing.values()} | {v["state"] for v in partial.values()}}
-        return state.carry(data(base_id), missing, states, cat["findings"], partial)
+                  for sid in {v["state"] for v in missing.values()} | {v["state"] for v in partial.values()} | set(ad.values())}
+        return state.carry(data(base_id), missing, states, cat["findings"], partial, ad)
 
     def carry_notes(m, carried):
         out: dict = {}
@@ -1176,7 +1190,7 @@ def create_app(cfg: dict) -> FastAPI:
         return render("devices.html", request, nav="devices", H=H, groups=glist, hosts=hs, counts=counts, f=f, g=g, v=v,
                       qtext=q_, sel=selh, sel_rc=sel_rc, as_of=m["as_of"], base=m["base"], n_rc=len(k[1]),
                       long_days=int(cfg.get("long_unseen_days") or 30), bulk=f != "retired" and v != "tiles" and request.state.ident.can("operate"),
-                      back=str(request.url.path) + ("?" + request.url.query if request.url.query else ""))
+                      back=request.scope["path"] + ("?" + request.url.query if request.url.query else ""))
 
     @app.get("/devices/{key:path}", response_class=HTMLResponse)
     def device_page(request: Request, key: str, f: str = "", tab: str = "finding", all: int = 0):

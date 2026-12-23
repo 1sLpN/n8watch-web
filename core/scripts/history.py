@@ -49,12 +49,20 @@ def build(runs: list, maxruns: int = 8) -> dict:
     for nm in names:
         for ip in nm:
             last_ip[key(nm, ip)] = ip
+    ips_of: list = []                                   # per run: device key -> its addresses
+    for nm in names:
+        m: dict = {}
+        for ip in nm:
+            m.setdefault(key(nm, ip), set()).add(ip)
+        ips_of.append(m)
     per_f: dict = {}
     for i, (r, nm) in enumerate(zip(runs, names)):
         for f in r.get("findings", []):
             st = CHECKED.get(f.get("status"))
-            per = per_f.setdefault(f["id"], {"status": [None] * len(runs), "aff": [set() for _ in runs]})
+            per = per_f.setdefault(f["id"], {"status": [None] * len(runs), "aff": [set() for _ in runs],
+                                             "chk": [None] * len(runs)})
             per["status"][i] = st
+            per["chk"][i] = set(f["checked"] or []) if "checked" in f else None      # AUD-001: covered hosts
             for a in f.get("affected", []):
                 per["aff"][i].add(changes._key(a, nm))
     out_f, out_h = {}, {}
@@ -71,6 +79,9 @@ def build(runs: list, maxruns: int = 8) -> dict:
                     seq += st if st in "OPI" else "O"
                 elif not k.startswith("x:") and k not in seen[i]:
                     seq += "N"
+                elif (not changes.ad_checked(runs[i], fid) if k.startswith("x:") else
+                      per["chk"][i] is not None and not ips_of[i].get(k, set()) <= per["chk"][i]):
+                    seq += "X"                          # the check did not cover this device in that run
                 else:
                     seq += "B"
             kind, v = k.split(":", 1)

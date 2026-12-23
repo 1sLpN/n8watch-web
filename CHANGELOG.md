@@ -65,5 +65,23 @@ First stable release. Console, root worker and the hardened scanner core (`core/
   pip-audit checks on every push and pull request, and every Monday again.
 - Private vulnerability reporting, see [SECURITY.md](SECURITY.md).
 
+### Fixed
+
+- Scheduled runs: the discovery, full scan and report services shared one systemd `RuntimeDirectory`. When one of them
+  ended (for example a discovery that found a scan already running), systemd removed the folder with the working files
+  of the active scan, which then stopped at the SMB step. Every service now has its own folder below `/run/n8watch`.
+- `setup.sh` → *Update* now also rewrites the installed scan services (`n8watch.py install-schedule --refresh`); timers
+  and the schedule stay as they are.
+- Scans page: a running scheduled scan shows its start time instead of "running since ?".
+- Report: a web page with a blank title no longer stops the report; the explanation of an entry is optional everywhere.
+- Console: the sign-in check uses the path the router uses, and every page checks the signed-in user a second time.
+- Findings on client isolation, LDAP signing and channel binding, end-of-life systems and session enumeration are closed
+  only for hosts the check really covered. End-of-life computers from AD stay when a run has no AD data. The history
+  shows runs that did not cover a device as "not checked" instead of "not affected".
+- MSSQL check: at most 16 instances per host from the host's own answer, invalid ports are ignored, and the step has a
+  time budget (`mssql_epa.budget_minutes`, default 60). Instances that were not tested are listed.
+- Documentation: the MSSQL EPA check logs on to every SQL instance in the scan scope, not only to the allowlist
+  (`mssql_epa.only_allowlist: true` restricts it).
+
 [Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/1sLpN/n8watch-web/releases/tag/v1.0.0

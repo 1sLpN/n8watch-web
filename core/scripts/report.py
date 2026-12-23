@@ -93,6 +93,14 @@ def _snip(s, n=260):
     return s if len(s) <= n else s[:n] + " …"
 
 
+def _why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
+    """why() for the report: the explanation is optional – unexpected data of one device never stops the report."""
+    try:
+        return why(fid, entry, ip, cur)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
     """Reason why an entry is affected – from the run's raw data."""
     H = cur.get("hosts", {})
@@ -163,8 +171,8 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
     if fid == "NWATCH-033" and ip:
         return "rpcbind (portmapper) answers on port 111 " + (entry.split("(")[-1].rstrip(")") if "(" in entry else "")
     if fid in ("NWATCH-025", "NWATCH-030"):
-        t = script(f"{port}/tcp", "http-title") if port else None
-        return f"page title on port {port}: \"{_snip(html.unescape(t.strip().splitlines()[0]), 120)}\"" if t else ""
+        t = (script(f"{port}/tcp", "http-title") or "").strip() if port else ""     # a title of blanks only is no title
+        return f"page title on port {port}: \"{_snip(html.unescape(t.splitlines()[0]), 120)}\"" if t else ""
     if fid == "NWATCH-035":
         return "outdated algorithms offered: " + (entry.split("(", 1)[-1].rstrip(")") if "(" in entry else "")
     if fid == "NWATCH-048":
@@ -1036,7 +1044,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         for x in f["affected"]:
             ips = IP_RE.findall(x)
             ip = ips[0] if ips else None
-            devs.append({"e": x, "ip": ip, "w": why(r["id"], x, ip, cur), "n": x in ns})
+            devs.append({"e": x, "ip": ip, "w": _why(r["id"], x, ip, cur), "n": x in ns})
             if ip and ip not in payload["h"]:
                 hh = cur.get("hosts", {}).get(ip, {})
                 payload["h"][ip] = {"name": (idm_cur.get(ip) or ("", ""))[0],

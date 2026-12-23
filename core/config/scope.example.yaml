@@ -22,6 +22,7 @@ ad:
   credentials_file: /etc/n8watch/creds.env   # AUDIT_USER=..., AUDIT_PASS=... – root:root 0600, otherwise no scan
   # Where the audit account may log on (authentication scope) – separate from the scan scope above:
   # an administratively maintained allowlist of hosts/networks. Without it only ad.dc_ip gets a logon.
+  # Exception: the MSSQL EPA check logs on to every SQL instance in the scan scope (see mssql_epa.only_allowlist below).
   # The SMB banner (domain name) is only an extra filter (auth_members_only), never enough on its own.
   # auth_scope: [10.70.0.0/24, 10.71.0.0/24]
   # auth_scope_file: /etc/n8watch/auth-allowlist.txt    # one IP/network per line, root-owned
@@ -84,7 +85,10 @@ mssql_epa:
   enabled: true
   relayinformer_dir: /opt/RelayInformer/Python   # git clone + uv sync, Commit 9a33cfd
   timeout: 60                 # seconds per instance
-  only_allowlist: false       # false: EPA check on every instance in the scan scope; true: only ad.auth_scope hosts
+  budget_minutes: 60          # for all instances together; the rest is listed as not tested
+  # false: the audit account logs on to every SQL instance in the scan scope, also outside ad.auth_scope – an unknown
+  # device with an open SQL port gets such a logon (NTLM) too. true: only to ad.auth_scope hosts, the others are not checked.
+  only_allowlist: false
   user_format: slash          # domain/user – required by RelayInformer (the --help hint "username" is wrong)
   # Manually verified instances (RelayInformer can wrongly report "Off"):
   verified: []

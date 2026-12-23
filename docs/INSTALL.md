@@ -174,6 +174,9 @@ The core installs its tools root-owned under `/opt` and ends with its self-test.
 ### Harden the scope
 
 The hardened core logs the audit account on only to hosts on an allowlist and talks LDAP only verified.
+Exception: the MSSQL EPA check logs on to every SQL instance in the scan scope, also outside the allowlist, so that
+unprotected instances are found. `mssql_epa.only_allowlist: true` in `scope.yaml` restricts it to the allowlist; the
+other instances are then not checked.
 
 1. Allowlist – one IP or network per line, root-owned:
 

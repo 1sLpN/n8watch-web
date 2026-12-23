@@ -1048,18 +1048,19 @@ Type=oneshot
 ExecStart={py} -I {script} --config {cfg} {args}
 # refuses to start if the code or the configuration can be changed by anyone but root
 Environment=N8WATCH_STRICT=1
-Environment=HOME=/run/n8watch
+Environment=HOME=/run/n8watch/{name}
 Nice=10
 UMask=0077
-# /run/n8watch: tmpfs for password files and the NetExec work folder – removed by systemd when the run ends,
-# also after a crash or kill
-RuntimeDirectory=n8watch
+# /run/n8watch/{name}: tmpfs for password files and the NetExec work folder – removed by systemd when the run ends,
+# also after a crash or kill. One folder per unit: systemd deletes it whenever the unit ends, so a shared one would
+# take the files of a run that is still active with it.
+RuntimeDirectory=n8watch/{name}
 RuntimeDirectoryMode=0700
 LogsDirectory=n8watch
 LogsDirectoryMode=0700
 # file system read-only except the output folder, the log folder (/var/log/n8watch) and /run/n8watch
 ProtectSystem=strict
-ReadWritePaths={out}
+ReadWritePaths={out} -/run/n8watch
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -1081,6 +1082,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 """
+SYSTEMD_DIR = Path("/etc/systemd/system")
 TIMER = """[Unit]
 Description=n8watch {name} schedule
 
@@ -1171,9 +1173,14 @@ def cmd_install_schedule(cfg: dict, args) -> int:
         if name in jobs and cal and not valid_calendar(str(cal)):
             print(f"[-] schedule.{name}: not a valid systemd calendar expression: {cal!r}")
             return 1
+    refresh = getattr(args, "refresh", False)
     for name, a in jobs.items():
         cal = sched.get(name)
-        if not cal:
+        if refresh:
+            # after an update: bring installed services to this version; timers and what is enabled stay as they are
+            if not (SYSTEMD_DIR / f"n8watch-{name}.service").is_file():
+                continue
+        elif not cal:
             continue
         unit = f"n8watch-{name}"
         try:
@@ -1181,12 +1188,17 @@ def cmd_install_schedule(cfg: dict, args) -> int:
         except ValueError as ex:
             print(f"[-] {ex}")
             return 1
-        for fn, txt in ((f"{unit}.service", svc), (f"{unit}.timer", TIMER.format(name=name, cal=cal))):
-            dst = Path("/etc/systemd/system") / fn
+        files = [(f"{unit}.service", svc)]
+        if not refresh:
+            files.append((f"{unit}.timer", TIMER.format(name=name, cal=cal)))
+        for fn, txt in files:
+            dst = SYSTEMD_DIR / fn
             C.write_private(dst, txt)
             os.chmod(dst, 0o644)
-        print(f"[+] {unit}.timer  ({cal})")
+        print(f"[+] {unit}.service" if refresh else f"[+] {unit}.timer  ({cal})")
     subprocess.run(["systemctl", "daemon-reload"], check=False, env=C.tool_env())
+    if refresh:
+        return 0
     for name in jobs:
         if sched.get(name):
             subprocess.run(["systemctl", "enable", "--now", f"n8watch-{name}.timer"], check=False, env=C.tool_env())
@@ -1225,7 +1237,9 @@ def main() -> int:
     p = sub.add_parser("compare")
     p.add_argument("--finding", required=True)
     p.add_argument("--list", required=True, help="text file with IPs (one IP per line)")
-    sub.add_parser("install-schedule")
+    p = sub.add_parser("install-schedule")
+    p.add_argument("--refresh", action="store_true",
+                   help="only rewrite the installed n8watch services for this version (after an update); timers stay")
     args = ap.parse_args()
     os.umask(0o077)                     # results, raw output and logs: owner only
     cfg = load_cfg(args.config)

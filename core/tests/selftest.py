@@ -509,6 +509,70 @@ def main():
           f"{e_good['status']}/{e_bad['status']})")
     fails += not okE
 
+    # ---- AUD-001 (coverage of the remaining per-host checks), data limits of untrusted answers --------------
+    import history as _hist
+    def _by(d_, c_=cfg):
+        return {f["id"]: f for f in checks.evaluate(d_, c_)}
+    two_ = ["10.0.1.1", "10.0.1.2"]
+    p445 = {"445/tcp": {"state": "open", "service": "microsoft-ds", "scripts": {}}}
+    cfg_c = {**cfg, "scope": {**cfg["scope"], "include": ["10.0.1.0/24"]}, "scan": {**(cfg.get("scan") or {}), "segment_type": "client"}}
+    def _cov(**kw):
+        d_ = {"profile": "full", "tcp_scanned": True, "step_errors": [], "live": two_, "tcp_done": two_, "scanner_ip": "10.0.1.200",
+              "dcs": two_, "hosts": {ip: {"ports": dict(p445), "hostscripts": {}} for ip in two_},
+              "nxc": {"smb": {ip: {"name": n, "signing": "True", "smbv1": "False", "os": "Windows Server 2022 Build 20348"}
+                              for ip, n in zip(two_, ("SRV1", "SRV2"))},
+                      "ldap": {"10.0.1.1": {"name": "SRV1", "signing": "Enforced", "channel_binding": "Always"},
+                               "10.0.1.2": {"name": "SRV2", "signing": "Enforced", "channel_binding": "Always"}},
+                      "sessions": {}, "sessions_checked": two_},
+              "ldap": {"computers": []}}
+        d_.update(kw)
+        return d_
+    good = _by(_cov(), cfg_c)
+    part = _cov(tcp_done=two_[:1])
+    part["nxc"]["smb"]["10.0.1.2"]["os"] = ""
+    part["nxc"]["sessions_checked"] = two_[:1]
+    part["nxc"]["ldap"] = {"10.0.1.1": {"name": "SRV1", "signing": "Enforced", "channel_binding": "Always"}}
+    bad_ = _by(part, cfg_c)
+    ids_ = ("NWATCH-009", "NWATCH-034", "NWATCH-038", "NWATCH-041", "NWATCH-042")
+    okF = (all(good[x].get("checked") == two_ for x in ids_) and all(bad_[x].get("checked") == two_[:1] for x in ids_)
+           and all(good[x]["status"] == "RESOLVED" and bad_[x]["status"] == "REVIEW" for x in ids_[3:]))
+    def _x(ad, aff, **kw):
+        return {"started": "2026-12-01T01:00:00", "live": two_, "hosts": {}, "nxc": {}, "ldap": ad,
+                "findings": [{"id": "NWATCH-038", "status": "OPEN" if aff else "RESOLVED", "affected": aff, "checked": two_}], **kw}
+    eol = ["AD: OLD01 – Windows 7 6.1 (7601)"]
+    was, no_ad, with_ad = _x({"computers": []}, eol), _x({"error": "no answer"}, []), _x({"computers": []}, [])
+    c_no = _chg.compare(no_ad, was)["rows"][0]
+    c_yes = _chg.compare(with_ad, was)["rows"][0]
+    okX = (not c_no["fix"] and any("not verified" in x for x in c_no["unseen"]) and c_yes["fix"] == eol
+           and not any(x["added"] for x in (_chg.compare(was, no_ad) or {}).get("rows", [])))
+    h_ = _hist.build([was, no_ad, with_ad])
+    un = [_x({}, a_, live=["10.0.0.5"], hosts={"10.0.0.5": {"ports": {}}}) for a_ in (["10.0.0.5 (Windows 7)"], [], [])]
+    un[1]["findings"][0]["checked"], un[2]["findings"][0]["checked"] = [], ["10.0.0.5"]
+    okH = h_["f"]["NWATCH-038"][0][2] == "OXB" and _hist.build(un)["f"]["NWATCH-038"][0][2] == "OXB"
+    blank = _cp.deepcopy(data)
+    n_blank = 0
+    for h__ in blank["hosts"].values():
+        for p__ in h__["ports"].values():
+            if "http-title" in p__.get("scripts", {}):
+                p__["scripts"]["http-title"] = "   "
+                n_blank += 1
+    okR = n_blank > 0 and "</html>" in report.render(blank, base, None, [blank], cfg)
+    many = {"hosts": {"10.70.0.20": {"ports": {"1433/tcp": {"state": "open", "service": "ms-sql-s", "scripts": {}}}, "hostscripts": {}}},
+            "sql_browser": {"10.70.0.20": [{"instance": f"I{i}", "port": i} for i in (0, 1433, 70000, *range(2000, 2400))]}}
+    im = C.mssql_instances(many, cfg)
+    okI = (len(im["targets"]) == 1 + C.MSSQL_MAX_REPORTED and im["capped"] == {"10.70.0.20": 400 - C.MSSQL_MAX_REPORTED}
+           and all(1 <= t["port"] <= 65535 for t in im["targets"]))
+    ms_ = {**im, "results": [{**t, "epa": "required", "encryption": "required"} for t in im["targets"]], "auth_skipped": []}
+    f47 = _run1(mssql_epa=ms_)["NWATCH-047"]
+    okI = okI and f47["status"] == "REVIEW" and "10.70.0.20" not in f47["checked"]
+    for ok_, txt_ in ((okF, "AUD-001: sessions, client isolation, end of life, LDAP signing/channel binding – only covered hosts count as checked"),
+                      (okX, "AUD-001: end-of-life computers from AD – a run without AD data does not close them"),
+                      (okH, "AUD-001: history – a run that did not cover the device shows 'not checked', not 'not affected'"),
+                      (okR, f"report: blank page titles ({n_blank}) do not stop the report"),
+                      (okI, "MSSQL: reported instances limited per host, invalid ports dropped, the rest counts as not tested")):
+        print(f"[{'ok ' if ok_ else 'FAIL'}] {txt_}")
+        fails += not ok_
+
     # ---- AUD-002 (architecture decision): SMB name + domain is the identity; conflicts are shown -------------
     def _rn(ips, dom="EXAMPLE", **extra):
         return {"live": list(ips), "hosts": {},

@@ -14,7 +14,7 @@
   {% if ident.can('operate') %}
     {% if h.retired %}
     <form method="post" action="/retire/{{ h.retired.id }}/revoke" style="display:inline">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ request.url.path }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ request.scope.path }}">
       <input type="hidden" name="reason" value="undone on the host page">
       <button type="submit" class="btn">Undo removal</button></form>
     {% else %}

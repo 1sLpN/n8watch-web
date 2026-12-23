@@ -225,10 +225,14 @@ def _timeout_notes(F: list, d: dict) -> None:
 # Findings not listed here (domain-wide, from LDAP, or from passive listening) work as before.
 SOURCE = {
     "tcp": ("NWATCH-003", "NWATCH-015", "NWATCH-019", "NWATCH-020", "NWATCH-021", "NWATCH-022", "NWATCH-025",
-            "NWATCH-028", "NWATCH-030", "NWATCH-031", "NWATCH-032", "NWATCH-033", "NWATCH-035", "NWATCH-038",
+            "NWATCH-028", "NWATCH-030", "NWATCH-031", "NWATCH-032", "NWATCH-033", "NWATCH-034", "NWATCH-035",
             "NWATCH-045", "NWATCH-048"),
     "udp": ("NWATCH-004", "NWATCH-017", "NWATCH-040"),
-    "smb": ("NWATCH-001", "NWATCH-002", "NWATCH-009", "NWATCH-018"),
+    "smb": ("NWATCH-001", "NWATCH-002", "NWATCH-018"),
+    "sessions": ("NWATCH-009",),
+    "os": ("NWATCH-038",),
+    "ldap_cb": ("NWATCH-041",),
+    "ldap_sign": ("NWATCH-042",),
     "snmp": ("NWATCH-016", "NWATCH-023"),
     "mssql": ("NWATCH-047",),
 }
@@ -319,6 +323,11 @@ def unit_gaps(fid: str, d: dict) -> dict:
             pi = (h.get("ports") or {}).get(port)
             if pi is not None and not ok(pi, h):
                 gaps.setdefault(ip, []).append(f"{port} – {why}")
+    if fid in LDAP_FIELD:                               # every known DC must have shown the value in its LDAP banner
+        ld = (d.get("nxc") or {}).get("ldap") or {}
+        for ip in sorted(set(d.get("dcs") or []) | set(ld)):
+            if not (ld.get(ip) or {}).get(LDAP_FIELD[fid]):
+                gaps.setdefault(ip, []).append(f"389 – no LDAP {LDAP_FIELD[fid].replace('_', ' ')} information")
     if fid == "NWATCH-047":                             # MSSQL: every instance of a host must have been tested
         m = d.get("mssql_epa") or {}
         res = {}
@@ -328,11 +337,16 @@ def unit_gaps(fid: str, d: dict) -> dict:
             xs = [x for x in res.get(t["ip"], []) if str(x.get("port")) == str(t.get("port"))]
             if not xs:
                 gaps.setdefault(t["ip"], []).append(f"{t.get('port')} – instance not tested")
+        for ip, n in (m.get("capped") or {}).items():
+            gaps.setdefault(ip, []).append(f"1434 – {n} more reported instance(s) not tested (limit per host)")
         for ip, xs in res.items():
             for x in xs:
                 if x.get("error") or x.get("epa") in (None, "unknown"):
                     gaps.setdefault(ip, []).append(f"{x.get('port')} – {x.get('error') or 'EPA state unknown'}")
     return gaps
+
+
+LDAP_FIELD = {"NWATCH-041": "channel_binding", "NWATCH-042": "signing"}
 
 
 def coverage(d: dict) -> dict:
@@ -345,13 +359,23 @@ def coverage(d: dict) -> dict:
     hosts = d.get("hosts") or {}
     no445 = {ip for ip in tcp if "445/tcp" not in (hosts.get(ip) or {}).get("ports", {})}   # verified: no SMB there
     smb = (smb_b | no445) if smb_b or not tcp else tcp      # without SMB banners NWATCH-001/002 come from nmap scripts
+    nxc = d.get("nxc") or {}
+    # sessions: only hosts whose logon for the query worked; older data without that list: all but the skipped hosts
+    ses = set(nxc["sessions_checked"]) if "sessions_checked" in nxc else smb_b - set(nxc.get("auth_skipped") or [])
+    ses |= no445
+    # operating system: the port scan (products) and, where SMB is open, the banner with the OS are both needed
+    os_ = tcp & ({ip for ip in smb_b if (nxc["smb"][ip] or {}).get("os")} | no445)
+    no389 = {ip for ip in tcp if "389/tcp" not in (hosts.get(ip) or {}).get("ports", {})}
+    ld = (nxc.get("ldap") or {}) if "nxc_ldap_banner" not in errs else {}
+    ldap_b = {k: {ip for ip, v in ld.items() if v.get(LDAP_FIELD[f])} | (no389 - set(ld)) for k, f in
+              (("ldap_cb", "NWATCH-041"), ("ldap_sign", "NWATCH-042"))}
     snmp = live if d.get("snmp") is not None and "onesixtyone" not in errs else set()
     m = d.get("mssql_epa") or {}
     # tested without error, plus hosts with a complete TCP scan and no MSSQL instance; skipped instances are not checked
     mssql = {x["ip"] for x in m.get("results") or [] if not x.get("error")}
     mssql -= {x["ip"] for x in m.get("results") or [] if x.get("error") or x.get("epa") in (None, "unknown")}
     mssql |= tcp - {t["ip"] for t in m.get("targets") or []} - set(m.get("auth_skipped") or [])
-    return {"tcp": tcp, "udp": udp, "smb": smb, "snmp": snmp, "mssql": mssql}
+    return {"tcp": tcp, "udp": udp, "smb": smb, "snmp": snmp, "mssql": mssql, "sessions": ses, "os": os_, **ldap_b}
 
 
 def _attach_coverage(F: list, d: dict) -> None:

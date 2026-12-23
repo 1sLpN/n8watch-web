@@ -133,10 +133,22 @@ def legacy(entry: str) -> str:
     return entry
 
 
+CARRIED = re.compile(r" · (?:.* )?not (?:verified in this run|seen since .*)$")    # added by the console (state.carry)
+
+
+def ad_checked(run: dict, fid: str) -> bool:
+    """Did the run check the part of a finding that has no address (AUD-001)? NWATCH-038 lists end-of-life computers
+    from AD ("AD: …") next to the scanned hosts; without the LDAP computer list these entries are not verified."""
+    if fid != "NWATCH-038" or run.get("_ad_checked"):
+        return True
+    ldap = run.get("ldap") or {}
+    return "error" not in ldap and ldap.get("computers") is not None
+
+
 def _key(entry: str, names: dict) -> str:
     m = IP_RE.search(entry)
     if not m:
-        k = re.sub(r"\s*\(.*?\)\s*", "", legacy(entry)).strip().lower()           # e.g. CA or domain entries
+        k = re.sub(r"\s*\(.*?\)\s*", "", CARRIED.sub("", legacy(entry))).strip().lower()   # e.g. CA or domain entries
         return "x:" + re.sub(r"\b\d+ days old\b", "# days old", k)             # krbtgt age grows every run
     ip = m.group(1)
     return f"n:{names[ip]}" if names.get(ip) else f"ip:{ip}"
@@ -195,7 +207,9 @@ def compare(cur: dict, prev: dict | None, history: list | None = None) -> dict |
         pa = {_key(x, pn): legacy(x) for x in p.get("affected", [])}
         added, newdev, back, fix, unseen = [], [], 0, [], []
         for k in sorted(set(ca) - set(pa)):
-            if k in prev_dev or k.startswith("x:"):
+            if k.startswith("x:") and not ad_checked(prev, fid):
+                back += 1                          # the previous run had no AD data to compare with
+            elif k in prev_dev or k.startswith("x:"):
                 added.append(ca[k])                # was there last time and not affected -> real deterioration
             elif k in first_now:
                 newdev.append(ca[k])               # device seen for the very first time
@@ -204,7 +218,9 @@ def compare(cur: dict, prev: dict | None, history: list | None = None) -> dict |
         chk = set(f["checked"]) if "checked" in f else None     # AUD-001: covered by the check in this run?
         for k in sorted(set(pa) - set(ca)):
             eip = entry_ip(pa[k])
-            if chk is not None and k in cur_dev and not k.startswith("x:") and (
+            if k.startswith("x:") and not ad_checked(cur, fid):
+                unseen.append(f"{pa[k]} – not verified in this run")
+            elif chk is not None and k in cur_dev and not k.startswith("x:") and (
                     not set(ips_cur.get(k, [])) <= chk or (k[2:] in prev_conf and eip and eip not in chk)):
                 unseen.append(f"{pa[k]} – not verified in this run")
             elif (k.startswith("n:") and k in cur_dev

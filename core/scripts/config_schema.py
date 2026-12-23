@@ -68,6 +68,7 @@ SCHEMA = {
                "snmp_communities": L(F(lambda v: isinstance(v, str) and 0 < len(v) <= 64 and "\n" not in v, "community"), 50),
                "egress_test_host": F(lambda v: v in (None, "") or _hostname(v), "host name")}),
     "mssql_epa": D({"enabled": B(), "only_allowlist": B(), "relayinformer_dir": F(_abspath, "absolute path"), "timeout": I(5, 3600),
+                    "budget_minutes": I(1, 1440),
                     "user_format": CH("slash", "backslash", "upn", "plain"),
                     "verified": L(D({"target": S(), "date": S(), "note": S()}), 1000)}),
     "output_dir": F(_abspath, "absolute path"), "catalog": S(), "mitigations_status": F(_abspath, "absolute path"),
