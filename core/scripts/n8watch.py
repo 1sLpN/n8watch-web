@@ -387,6 +387,10 @@ def _summary(step: str, data: dict) -> list[str]:
         if ghost:
             out.append(f"{', '.join(sorted(ghost))} open on almost all hosts – answer of the firewall (SIP/SCCP helper), hidden")
         out.append(f"{sum(len(h.get('ports', {})) for h in (data.get('hosts') or {}).values())} open TCP ports in total")
+        w = data.get("web")
+        if w:
+            out.append(f"web versions: {w['asked']} hosts asked – {len(w['exchange'])} Exchange, {len(w['vcenter'])} vCenter, "
+                       f"{sum(x['aspnet'] == 'yes' for x in w['iis'])} IIS port(s) with ASP.NET")
     elif step == "udp":
         # show real answers only; with UDP "open|filtered" only means "no answer" (firewall) and does not count
         uh = data.get("udp_hosts") or {}
@@ -734,6 +738,8 @@ def cmd_run(cfg: dict, args) -> int:
                                                        "missing": missing}
             log(f"  ! TCP scan stopped by the budget: {len(done)}/{len(live)} hosts finished, {len(missing)} not scanned")
         data["tcp_scanned"] = True
+        if not light:
+            data["web"] = C.web_versions(r, data["hosts"])
         step_done("tcp")
     for ip in live:
         data["hosts"].setdefault(ip, {"hostname": "", "status": "up", "mac": "", "vendor": "", "ports": {}, "hostscripts": {}})

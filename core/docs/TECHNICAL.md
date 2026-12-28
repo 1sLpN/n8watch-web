@@ -60,6 +60,7 @@ n8watch.py run ──► collectors.py ──► raw/*.txt|xml   (unchanged tool
 |---|---|
 | `n8watch.py` | CLI, configuration, step order, locking, time windows, test runs, report commands |
 | `collectors.py` | Calls nmap, NetExec, onesixtyone, certipy, rpcclient, RelayInformer; parses their output |
+| `webversions.py` | Versions of Exchange, vCenter and ASP.NET over HTTP(S), no logon |
 | `passive.py` | Passive listener for NBT-NS/LLMNR/mDNS |
 | `checks.py` | Turns the data model into findings – **all decision logic lives here** |
 | `scoring.py` | Exposure score per group and overall |
@@ -152,6 +153,17 @@ nmap -sV --version-light --script smb2-security-mode,smb-protocols,rdp-enum-encr
 - **Logons:** `ftp-anon` (anonymous FTP), `ssh-auth-methods` (auth method "none" as `n8watch-probe`, no password).
 - **Traces:** RDP connection events without logon, FTP "anonymous", auth.log `n8watch-probe … [preauth]`,
   web access logs with user agent "Nmap Scripting Engine". **Raw:** `nmap_tcp.xml`.
+- **Web versions** (`webversions.py`, not in profile `discovery`): afterwards hosts with 443, IIS or http.sys get ordinary
+  HTTP requests without a logon – no exploit test, nothing is sent that ASP.NET would compile:
+  - `/sdk/vimServiceVersions.xml` and, only if that is a vSphere API, `RetrieveServiceContent` on `/sdk`;
+  - on IIS: `/owa/`, `/owa/auth/logon.aspx` (ports 80/443), the start page with redirects inside the site,
+    `n8watch-version-check.aspx` (does not exist) in `/`, `/RDWeb/` and up to 4 folders linked from the start page,
+    a `WebResource.axd` script the page itself links to and, if ASP.NET is still not visible, `/n8watch-version-check`
+    with and without a colon (ASP.NET refuses the colon with 400);
+  - each site by address and with up to 6 host names of the device (reverse DNS, certificate, NTLM information), always
+    sent to the device's own address. DNS aliases that appear in none of these are not found.
+  - Limits: 8 s per request, 2 min per host, 15 min for all. **Traces:** web access logs with user agent `n8watch`.
+    **Raw:** `web_versions.txt`.
 
 ### udp – UDP services
 ```
@@ -319,6 +331,9 @@ Unless stated otherwise: **no data → NOT_CHECKED**, **condition not met → RE
 | 033 rpcbind | nmap TCP + UDP 111 | 111 open (TCP and/or UDP) | `rpcinfo -p <ip>` |
 | 034 Client isolation | derived from the TCP scan | another host in the scanner's own /24 (not .1/.254) has open TCP ports. **MANUAL** if the scanner's /24 is not in scope (e.g. WSL NAT) | – |
 | 040 DNS recursion | nmap `dns-recursion` | a non-DC is recursive. **INFO** if only DCs are recursive | `dig @<ip> example.com` |
+| 052 Exchange CVE | `X-OWA-Version` of /owa | build below 15.1.2507.69 (2016 CU23), 15.2.1544.41 (2019 CU14), 15.2.1748.46 (2019 CU15) or 15.2.2562.43 (SE), or an older CU. **REVIEW** if the build is not complete or the version is out of support | `Get-ExchangeServer`, `ExSetup.exe` file version |
+| 053 vCenter CVEs | vSphere API, version and build | build below the first fixed one for at least one of the CVEs (8.0 U3m, 9.0.2.0300 and 9.1.2 fix all three), or 7.0. **REVIEW** for older versions | vSphere Client › Summary |
+| 054 ASP.NET on IIS | error page, else the file date of `System.Web.dll` (parameter `t` of its `WebResource.axd` links) | build below 4.8.9366 (4.8.1), 4.8.4813 (4.8), 4.7.4152 (4.6.2–4.7.2) or 2.0.50727.8990, or file date before 1 Dec 2026 (the flaw was reported on 2 Dec, no earlier file can contain the fix). **REVIEW** if ASP.NET runs but shows neither, if the date is newer (an older update may have been installed late), or IIS gives no clear answer. HTTP headers never show the patch level. CVE-2026-105519 cannot be seen over the network | file version of `System.Web.dll` |
 
 ### Manual / switch-level
 

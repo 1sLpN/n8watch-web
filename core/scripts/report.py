@@ -194,6 +194,16 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
                     f"(found via {', '.join(r.get('sources', []))})")
     if fid == "NWATCH-045":
         return port_txt("23/tcp") + " – no clear product detected, check on the device whether it is GNU inetutils telnetd"
+    if fid in ("NWATCH-052", "NWATCH-053", "NWATCH-054"):
+        w = cur.get("web") or {}
+        x = next((x for x in w.get({"NWATCH-052": "exchange", "NWATCH-053": "vcenter"}.get(fid, "iis")) or []
+                  if x["ip"] == ip and str(x["port"]) == port), None)
+        if x:
+            return {"NWATCH-052": f"Outlook on the web shows build {x.get('build') or '?'} ({x.get('source')})",
+                    "NWATCH-053": f"vSphere API answers without a logon: version {x.get('version')}, build {x.get('build')}",
+                    "NWATCH-054": f"{x.get('sign')}" + (f", build {x['build']}" if x.get("build") else "")
+                                  + (f", {x['date']}" if x.get("date") else "")
+                                  + (f" (host name {x['name']})" if x.get("name") else "")}[fid]
     if fid == "NWATCH-026":
         return "the name wpad resolves in DNS"
     if port:

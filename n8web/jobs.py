@@ -26,6 +26,7 @@ STEPS_FOR = {
     "030": ["tcp"], "031": ["tcp"], "032": ["tcp"], "033": ["tcp"], "035": ["tcp"], "038": ["tcp", "smb", "ldap"],
     "040": ["tcp"], "041": ["ldap"], "042": ["ldap"], "043": ["smb"], "044": ["ldap"], "045": ["tcp"],
     "046": ["egress"], "047": ["tcp", "mssql"], "048": ["tcp"], "049": ["certipy"],
+    "052": ["tcp"], "053": ["tcp"], "054": ["tcp"],
 }
 ORDER = ["listen", "discovery", "tcp", "udp", "smb", "snmp", "ldap", "certipy", "mssql", "wpad", "egress"]
 ACTIVE = ("queued", "running")

@@ -191,6 +191,121 @@ def _ntlmv1_dcs(n: dict | None) -> dict:
               method="LDAP (DCs, GPO links) + GptTmpl.inf from SYSVOL (smbclient, read only)")
 
 
+# --- Known exploited versions (NWATCH-052/053/054) ---------------------------------------------------------------
+# Fixed builds from the vendors (as of 28 Dec 2026): Microsoft build list and MSRC, Broadcom VMSA-2026-0006/0009/0011 and
+# KB326316 (build as shown by the API), CVE records. A later cumulative update has a higher build and counts as fixed.
+EXCHANGE_FIXED = {(15, 1): [("2016 CU23", 2507, 69)],
+                  (15, 2): [("2019 CU14", 1544, 41), ("2019 CU15", 1748, 46), ("SE", 2562, 43)]}
+VCENTER_FIXED = {            # (CVE, {major.minor: first fixed build})
+    "CVE-2026-59310": {"8.0": 25600417, "9.0": 25629525, "9.1": 25629530},
+    "CVE-2026-123890": {"8.0": 25934264, "9.0": 25901331, "9.1": 25901347},
+    "CVE-2026-123903": {"8.0": 25934264, "9.0": 25937208, "9.1": 25946533},
+}
+VCENTER_80U2_FIXED = {"CVE-2026-59310": 25624321}      # 8.0 U2f: own patch line, its builds do not compare with U3
+
+
+def exchange_state(build: str) -> tuple[str, str]:
+    """-> (OPEN | REVIEW | RESOLVED, text) for CVE-2026-42897."""
+    p = [int(x) for x in build.split(".")] if build else []
+    if len(p) < 3:
+        return "REVIEW", "Exchange, build not visible"
+    if tuple(p[:2]) not in EXCHANGE_FIXED:
+        if p[0] < 15 or p[:2] == [15, 0]:
+            return "REVIEW", f"Exchange {build}: out of support, not assessed by Microsoft for this CVE"
+        return "REVIEW", f"Exchange {build}: unknown version"
+    rel = EXCHANGE_FIXED[tuple(p[:2])]
+    for name, cu, su in rel:
+        if p[2] == cu:
+            if len(p) < 4:
+                return "REVIEW", f"Exchange {name}, {build}: security update not visible, fixed from {p[0]}.{p[1]}.{cu}.{su}"
+            return ("RESOLVED" if p[3] >= su else "OPEN"), f"Exchange {name}, {build}, fixed from {p[0]}.{p[1]}.{cu}.{su}"
+    if p[2] > rel[-1][1]:
+        return "RESOLVED", f"Exchange {build}"
+    return "OPEN", f"Exchange {build}: cumulative update without a fix, install a supported one first"
+
+
+def vcenter_state(version: str, build: str) -> tuple[str, str]:
+    """-> (OPEN | REVIEW | RESOLVED, text) for the three vCenter CVEs."""
+    line = ".".join(version.split(".")[:2])
+    shown = f"vCenter {version or '?'} build {build or '?'}"
+    if not version or not build:
+        return "REVIEW", f"{shown}: version not visible"
+    if line == "7.0":
+        return "OPEN", f"{shown}: affected, no public fix (out of support; with extended support check the patch with Broadcom)"
+    if line not in VCENTER_FIXED["CVE-2026-123903"]:
+        known = max(tuple(map(int, k.split("."))) for k in VCENTER_FIXED["CVE-2026-123903"])
+        v = tuple(int(x or 0) for x in (version.split(".") + ["0"])[:2])
+        return ("RESOLVED", shown) if v > known else ("REVIEW", f"{shown}: out of support, not assessed by Broadcom")
+    u2 = version.startswith(("8.0.0", "8.0.1", "8.0.2"))
+    hit = [c for c, fx in VCENTER_FIXED.items()
+           if int(build) < (VCENTER_80U2_FIXED.get(c, float("inf")) if u2 else fx[line])]
+    return ("OPEN", f"{shown}: {', '.join(hit)}") if hit else ("RESOLVED", shown)
+
+
+# The flaw was reported to Microsoft on 2 Dec 2026, the fix came on 8 Dec: a System.Web.dll written before cannot contain
+# it (one day less because the date is the server's local time).
+ASPNET_FIX_NOT_BEFORE = "2026-12-01"
+
+
+def aspnet_state(build: str, date: str = "") -> tuple[str, str]:
+    """-> (OPEN | REVIEW | RESOLVED, text) for CVE-2026-142748 from the build in an ASP.NET error page or, without one,
+    the file date of System.Web.dll. A newer date is no proof: an older update may have been installed late."""
+    p = [int(x) for x in build.split(".")] if build else []
+    if not p and date:
+        if date < ASPNET_FIX_NOT_BEFORE:
+            return "OPEN", f"ASP.NET, System.Web.dll of {date}: older than the fix"
+        return "REVIEW", f"ASP.NET, System.Web.dll of {date}: update probably installed"
+    if len(p) < 4 or p[:3] == [4, 0, 30319]:
+        return "REVIEW", "ASP.NET, build not visible"
+    if p[:3] == [2, 0, 50727]:          # .NET 3.5: the fixed build depends on the Windows version
+        if p[3] < 8990:
+            return "OPEN", f"ASP.NET {build}"
+        return ("RESOLVED", f"ASP.NET {build}") if p[3] >= 9192 else \
+            ("REVIEW", f"ASP.NET {build}: fixed from 8990 (Server 2016), 9077 (Server 2019) or 9192 (Server 2022/2025)")
+    if p[0] != 4:
+        return "REVIEW", f"ASP.NET {build}: unknown version"
+    fixed = [4, 8, 10011, 0] if p[:2] == [4, 8] and p[2] >= 10000 else [4, 8, 9366, 0] if p[:2] == [4, 8] and p[2] >= 9000 else [4, 8, 4813, 0] if p[:2] == [4, 8] else [4, 7, 4152, 0]
+    return ("RESOLVED" if p >= fixed else "OPEN"), f"ASP.NET {build}, fixed from {'.'.join(map(str, fixed))}"
+
+
+def evaluate_web(w: dict | None) -> list[dict]:
+    """NWATCH-052/053/054 from the versions the web services show (webversions.py)."""
+    ids = ("NWATCH-052", "NWATCH-053", "NWATCH-054")
+    if w is None:
+        return [_f(i, "NOT_CHECKED", note="step did not run in this run") for i in ids]
+    miss = len(set(w.get("failed") or {}) | set(w.get("not_asked") or []))
+    tail = f"{miss} device(s) gave no usable answer – they keep their last state" if miss else ""
+
+    def finding(fid, rows, method, extra=""):
+        opn = [f"{x['ip']}:{x['port']} ({t})" for x, s, t in rows if s == "OPEN"]
+        rev = [f"{x['ip']}:{x['port']} ({t}) – check on the server" for x, s, t in rows if s == "REVIEW"]
+        good = [f"{x['ip']}:{x['port']} ({t})" for x, s, t in rows if s == "RESOLVED"]
+        note = " · ".join(filter(None, [("fixed version: " + ", ".join(good[:10]) + (" …" if len(good) > 10 else "")) if good else "",
+                                        extra, tail]))
+        return _f(fid, "OPEN" if opn else "REVIEW" if rev else "RESOLVED", opn + rev, note=note, method=method)
+
+    iis = w.get("iis") or []
+    none = [f"{x['ip']}:{x['port']}" for x in iis if x["aspnet"] == "no"]
+    at = lambda x: f"site {x['name']}: " if x.get("name") else ""     # noqa: E731 – host name the site answered to
+    return [
+        finding("NWATCH-052", [(x, *exchange_state(x["build"])) for x in w.get("exchange") or []],
+                "version shown by Outlook on the web (/owa, no logon)",
+                "version check only – an active Microsoft mitigation is not visible" if w.get("exchange") else ""),
+        finding("NWATCH-053", [(x, *vcenter_state(x["version"], x["build"])) for x in w.get("vcenter") or []],
+                "vSphere API: version and build (ServiceContent, no logon)"),
+        finding("NWATCH-054", [(x, st, at(x) + t) for x in iis if x["aspnet"] != "no" for st, t in
+                               [aspnet_state(x["build"], x.get("date", "")) if x["aspnet"] == "yes" else
+                                ("REVIEW", f"IIS, ASP.NET not recognisable: {x['sign']}")]],
+                "ordinary page requests by address and known host names: error pages, headers, file date (no exploit test)",
+                " · ".join(filter(None, [(f"IIS without a sign of ASP.NET ({len(none)}): " + ", ".join(none[:10])
+                                          + (" …" if len(none) > 10 else "")) if none else "",
+                                         f"{w['hidden']} web port(s) answer only to a host name that is not known here"
+                                         if w.get("hidden") else "",
+                                         "CVE-2026-105519 (IIS, separate Windows update) is not visible over the network"
+                                         if iis else ""]))),
+    ]
+
+
 # Check version per finding: increase it when the check logic changes. The report then does not compare with the
 # previous run but reports "measurement changed – not comparable" (otherwise every fix would look like a network change).
 CHECK_VERSION = {
@@ -235,6 +350,7 @@ SOURCE = {
     "ldap_sign": ("NWATCH-042",),
     "snmp": ("NWATCH-016", "NWATCH-023"),
     "mssql": ("NWATCH-047",),
+    "web": ("NWATCH-052", "NWATCH-053", "NWATCH-054"),
 }
 
 
@@ -375,7 +491,10 @@ def coverage(d: dict) -> dict:
     mssql = {x["ip"] for x in m.get("results") or [] if not x.get("error")}
     mssql -= {x["ip"] for x in m.get("results") or [] if x.get("error") or x.get("epa") in (None, "unknown")}
     mssql |= tcp - {t["ip"] for t in m.get("targets") or []} - set(m.get("auth_skipped") or [])
-    return {"tcp": tcp, "udp": udp, "smb": smb, "snmp": snmp, "mssql": mssql, "sessions": ses, "os": os_, **ldap_b}
+    # web versions: a device that did not answer (or was not asked in time) is not checked – it never closes a finding
+    w = d.get("web")
+    web = tcp - set(w.get("failed") or {}) - set(w.get("not_asked") or []) if w is not None else set()
+    return {"web": web, "tcp": tcp, "udp": udp, "smb": smb, "snmp": snmp, "mssql": mssql, "sessions": ses, "os": os_, **ldap_b}
 
 
 def _attach_coverage(F: list, d: dict) -> None:
@@ -866,6 +985,8 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
         F.append(_f("NWATCH-048", "OPEN" if aff else "RESOLVED", aff, method="nmap ssh-auth-methods"))
     else:
         F.append(need_full("NWATCH-048"))
+
+    F += evaluate_web(d.get("web") if full else None)
 
     disabled = set(cfg.get("checks", {}).get("disabled", []) or [])
     for f in F:

@@ -56,6 +56,9 @@ Order as in the finding catalogue. "Auto" = fully automatic, "Cred" = needs the 
 | NWATCH-049 | AD CS ESC6/ESC16 (CA) | certipy find -vulnerable; both together = open, each alone = review | Cred |
 | NWATCH-050 | Tier-0 accounts not in Protected Users | LDAP: group RIDs via primaryGroupToken, memberOf of accounts with adminCount=1 (nested groups resolved); only enabled accounts in Domain/Enterprise/Schema Admins or Administrators count |
 | NWATCH-051 | DCs accept NTLMv1 | LDAP: DCs, gPLink of the domain and the OUs above the DCs, GPO flags; GptTmpl.inf of these GPOs from SYSVOL (smbclient, read only): LmCompatibilityLevel < 5 or not set = open; Windows Server 2025+ = no NTLMv1 |
+| NWATCH-052 | Exchange CVE-2026-42897 | build in the `X-OWA-Version` header of /owa (no logon) against the fixed builds; build not complete = review | Auto |
+| NWATCH-053 | vCenter CVE-2026-59310/-123890/-123903 | vSphere API `RetrieveServiceContent` (no logon): version and build against the fixed builds | Auto |
+| NWATCH-054 | ASP.NET on IIS CVE-2026-142748 | ordinary GETs by address and known host names: build in the ASP.NET error page or file date of `System.Web.dll` in `WebResource.axd` links; ASP.NET without either = review; no exploit test | Auto |
 
 ## Limits
 

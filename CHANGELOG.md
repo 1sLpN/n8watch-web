@@ -6,7 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [1.0.0] – 2026-12-DD
+### Added
+
+- NWATCH-052: Exchange servers with a build that is affected by CVE-2026-42897.
+- NWATCH-053: vCenter with a build that is affected by CVE-2026-59310, CVE-2026-123890 or CVE-2026-123903.
+- NWATCH-054: IIS with ASP.NET and CVE-2026-142748 ("NemesIIS"). Sites are asked by address and by the
+  host names known from DNS, certificates and NTLM. Open if an error page shows an affected build or the file date of
+  `System.Web.dll` is older than the fix, review if ASP.NET runs but shows neither.
+- All three only read versions without a logon (new part of the `tcp` step) – no exploit test. An affected version is not
+  always exploitable.
+
+## [1.0.0] – 2026-12-23
 
 First stable release. Console, root worker and the hardened scanner core (`core/`) are tested and released together.
 

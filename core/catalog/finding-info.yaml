@@ -204,3 +204,15 @@ NWATCH-051:
   description: The GPOs that apply to the domain controllers allow NTLMv1 (LmCompatibilityLevel below 5, or not set = 3).
   risk: The DCs still accept NTLMv1 from every device that sends it (legacy systems, servers and clients without a hardening GPO) – such responses can be cracked or turned into the NT hash quickly. At level 0–2 the DC itself also sends NTLMv1, then a coerced logon of the DC computer account can lead to the whole domain.
   fix: Find NTLMv1 users first (NTLM operational log, events 4624 with "NTLM V1"), then set "Network security – LAN Manager authentication level" to "Send NTLMv2 response only. Refuse LM & NTLM" in the Default Domain Controllers Policy.
+NWATCH-052:
+  description: The Exchange server shows a build without the security update of June 2026 (CVE-2026-42897, cross-site scripting in Outlook on the web, actively exploited). Only the version is read; a mitigation applied by the Emergency Mitigation Service is not visible.
+  risk: A prepared e-mail runs script code in the mailbox session of the person who opens it in Outlook on the web.
+  fix: Install the current security update for Exchange SE; for Exchange 2019 CU14/CU15 and 2016 CU23 updates need the paid extended support (ESU) – otherwise move to Exchange SE.
+NWATCH-053:
+  description: The vCenter shows a build that is affected by at least one actively exploited vulnerability – CVE-2026-59310 (Syslog server, code execution), CVE-2026-123890 or CVE-2026-123903 (Directory Service, logon bypass). The entry names which. All three need nothing but network access to vCenter.
+  risk: Takeover of vCenter and with it of all virtual machines, without credentials.
+  fix: Update to 8.0 U3m, 9.0.2.0300 or 9.1.2 (or later) – each fixes all three; there is no workaround. vCenter 7.0 has no public fix. Allow access to vCenter only from the management network.
+NWATCH-054:
+  description: The web server runs ASP.NET on the .NET Framework (CVE-2026-142748 "NemesIIS", CVSS 9.8, actively exploited). OPEN means an error page shows a build without the update of 8 December 2026, or the file date of System.Web.dll is older than the fix. REVIEW means ASP.NET runs there, but the patch level cannot be proven over the network. ASP.NET Core is not affected.
+  risk: Code execution on the web server without a logon – also on Exchange, SharePoint and other products that run on IIS.
+  fix: Install the .NET Framework update of December 2026 and the separate IIS update of 10 December 2026 (CVE-2026-105519), then restart the server – restarting IIS is not enough. If an attack is suspected, also replace the ASP.NET machine keys.

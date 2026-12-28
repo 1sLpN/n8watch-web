@@ -670,6 +670,171 @@ def main():
         print(f"[{'ok ' if ok_ else 'FAIL'}] {txt_}")
         fails += not ok_
 
+    # ---- NWATCH-052/053/054: versions of Exchange, vCenter and ASP.NET without a logon ---------------------
+    import socket as _so
+    import threading as _th
+    import webversions as W
+    okV = all(checks.exchange_state(b)[0] == st for b, st in (
+        ("15.1.2507.69", "RESOLVED"), ("15.1.2507.68", "OPEN"), ("15.1.2375.7", "OPEN"), ("15.2.1544.41", "RESOLVED"),
+        ("15.2.1748.45", "OPEN"), ("15.2.2562.43", "RESOLVED"), ("15.2.2562.41", "OPEN"), ("15.2.2562", "REVIEW"),
+        ("15.2.3000.5", "RESOLVED"), ("15.0.1497.48", "REVIEW"), ("", "REVIEW")))
+    okV = okV and all(checks.vcenter_state(v, b)[0] == st for v, b, st in (
+        ("8.0.3", "25934264", "RESOLVED"), ("8.0.3", "25600417", "OPEN"), ("8.0.2", "25624321", "OPEN"),
+        ("9.0.2.0", "25937208", "RESOLVED"), ("9.0.2.0", "25901331", "OPEN"), ("9.1.1.0", "25901347", "OPEN"),
+        ("9.1.2.0", "25946533", "RESOLVED"), ("7.0.3", "24322018", "OPEN"), ("6.7.0", "20504362", "REVIEW"), ("8.0.3", "", "REVIEW")))
+    okV = (okV and "59310" in checks.vcenter_state("8.0.2", "24321653")[1] and "59310" not in checks.vcenter_state("8.0.2", "25624321")[1]
+           and "59310" not in checks.vcenter_state("8.0.3", "25600417")[1])
+    okV = okV and all(checks.aspnet_state(b)[0] == st for b, st in (
+        ("4.8.4813.0", "RESOLVED"), ("4.8.4797.0", "OPEN"), ("4.8.9366.0", "RESOLVED"), ("4.8.9344.0", "OPEN"), ("4.7.4152.0", "RESOLVED"),
+        ("4.7.3062.0", "OPEN"), ("4.0.30319", "REVIEW"), ("4.0.30319.42000", "REVIEW"), ("2.0.50727.8900", "OPEN"),
+        ("2.0.50727.9100", "REVIEW"), ("2.0.50727.9192", "RESOLVED"), ("", "REVIEW"), ("4.8.10011.0", "RESOLVED"), ("4.8.10005.0", "OPEN")))
+    okV = okV and [checks.aspnet_state(b, d)[0] for b, d in (("", "2026-11-30"), ("", "2026-12-03"), ("4.8.4813.0", "2026-11-01"))] == \
+        ["OPEN", "REVIEW", "RESOLVED"]
+    print(f"[{'ok ' if okV else 'FAIL'}] NWATCH-052/053/054: fixed builds per product line (limits exactly at the vendor builds)")
+    fails += not okV
+
+    def _about(line, ver, build):
+        return ("<returnval><about><name>x</name><fullName>x</fullName><vendor>x</vendor><version>" + ver + "</version><build>"
+                + build + "</build><productLineId>" + line + "</productLineId></about></returnval>")
+    _page = ("<html><head><title>{t}</title></head><body><span><H1>Server Error in '/' Application.<hr width=100%></H1>"
+             "{v}</body></html>")
+    _ver = "<b>Version Information:</b>&nbsp;Microsoft .NET Framework Version:4.0.30319; ASP.NET Version:4.8.4797.0"
+    _verde = "<b>Versionsinformationen:</b>&nbsp;Microsoft .NET Framework-Version:4.0.30319; ASP.NET-Version:4.8.4813.0"
+    _iis = {"server": "Microsoft-IIS/10.0", "x-powered-by": "ASP.NET"}
+
+    def _fake(ip, port, tls, path, body=None, headers=None, name=""):
+        a = lambda st, b="", **h: {"status": st, "headers": {**_iis, **{k.replace("_", "-"): v for k, v in h.items()}}, "body": b}  # noqa: E731
+        n = ip.rsplit(".", 1)[1]
+        if path.startswith("/sdk"):
+            line = {"1": "vpx", "2": "embeddedEsx"}.get(n)
+            if n == "9":
+                raise TimeoutError
+            if not line:
+                return {"status": 404, "headers": {"server": "nginx"}, "body": ""}
+            return {"status": 200, "headers": {}, "body": _about(line, "8.0.3", "25413364") if body else "<name>urn:vim25</name>"}
+        if path.startswith("/owa") and n == "3":
+            return a(302, location="https://x/owa/auth/logon.aspx?url=x") if path == "/owa/" else a(200, x_owa_version="15.2.2562.41")
+        if path == W.PROBE_PATH:
+            return {"4": a(404, _page.format(t="x", v=_ver)), "5": a(404, _page.format(t="x", v="")), "6": a(404, "404 - File not found"),
+                    "7": a(404, _page.format(t="x", v=_verde)), "8": a(401)}.get(n, a(404))
+        return a(404)
+    _p = lambda num, prod: {f"{num}/tcp": {"state": "open", "service": "http", "product": prod, "scripts": {"http-title": "x"}}}  # noqa: E731
+    _hosts = {f"10.0.2.{i}": {"ports": _p(443, "") if i in (1, 2, 9) else _p(443 if i == 3 else 80, "Microsoft IIS httpd 10.0"),
+                              "hostscripts": {}} for i in range(1, 10)}
+    _hosts["10.0.2.10"] = {"ports": {}, "hostscripts": {}}
+    _of, W.fetch = W.fetch, _fake
+    try:
+        web, _ = W.collect(_hosts)
+        late, _ = W.collect(_hosts, budget=-1)
+    finally:
+        W.fetch = _of
+    _kw = {"hosts": _hosts, "live": sorted(_hosts), "tcp_done": sorted(_hosts), "nxc": {}}
+    RW = _run1(web=web, **_kw)
+    w2, w3, w4 = (RW[f"NWATCH-05{i}"] for i in (2, 3, 4))
+    okW = (w2["status"] == "OPEN" and len(w2["affected"]) == 1 and w2["affected"][0].startswith("10.0.2.3:443")
+           and w3["status"] == "OPEN" and len(w3["affected"]) == 1 and w3["affected"][0].startswith("10.0.2.1:443")
+           and w4["status"] == "OPEN" and {a.split(":")[0].rsplit(".", 1)[1] for a in w4["affected"]} == {"3", "4", "5", "8"}
+           and "4.8.4813.0" in w4["note"] and "105519" in w4["note"])
+    print(f"[{'ok ' if okW else 'FAIL'}] NWATCH-052/053/054: vCenter (not ESXi), Exchange and ASP.NET recognised, IIS without ASP.NET is no finding")
+    okC = ("10.0.2.9" not in w3["checked"] and "10.0.2.10" in w3["checked"]
+           and not {ip for ip in late["not_asked"]} & set(_run1(web=late, **_kw)["NWATCH-053"]["checked"])
+           and _run1(**_kw)["NWATCH-052"]["status"] == "NOT_CHECKED")
+    print(f"[{'ok ' if okC else 'FAIL'}] NWATCH-052/053/054: a device without an answer is not checked – it closes nothing")
+    okY = all(report.why(f, a, a.split(":")[0], {"hosts": _hosts, "web": web}) for f, x in
+              (("NWATCH-052", w2), ("NWATCH-053", w3), ("NWATCH-054", w4)) for a in x["affected"])
+    print(f"[{'ok ' if okY else 'FAIL'}] NWATCH-052/053/054: evidence in the report")
+
+    # more ways to find ASP.NET and its patch level: links, folders, host names, file date of System.Web.dll, colon in the path
+    from datetime import datetime as _dt
+    _tick = lambda y, m, d: str((_dt(y, m, d) - _dt(1, 1, 1)).days * 864_000_000_000)      # noqa: E731
+    _res = lambda t: f'<script src="/app/WebResource.axd?d=abcDEF_-1234567&amp;t={t}" type="text/javascript"></script>'  # noqa: E731
+    _seen = []
+
+    def _site(ip, port, tls, path, body=None, headers=None, name=""):
+        _seen.append((ip, name, path))
+        a = lambda st, b="", **h: {"status": st, "headers": {**_iis, **{k.replace("_", "-"): v for k, v in h.items()}}, "body": b}  # noqa: E731
+        n, js = ip.rsplit(".", 1)[1], "WebResource.axd?d=" in path
+        if n == "1":                                            # ASP.NET only in a linked folder, details on
+            return a(200, '<a href="/shop/start.aspx">x</a>') if path == "/" else \
+                a(404, _page.format(t="x", v=_ver)) if path == f"/shop/{W.PROBE}.aspx" else a(404)
+        if n in ("2", "3", "7"):                                # script link: old DLL, new DLL, third-party control
+            if js:
+                return a(200, "function WebForm_PostBackOptions(a){}" if n != "7" else "function OtherControl(){}")
+            return a(302, location="/app/login.aspx") if path == "/" else \
+                a(200, _res(_tick(*((2026, 10, 14) if n != "3" else (2026, 12, 9))))) if path == "/app/login.aspx" else a(404)
+        if n == "4":                                            # http.sys knows the site only by its certificate name
+            if name != "portal.corp.local":
+                return {"status": 404, "headers": {"server": "Microsoft-HTTPAPI/2.0"}, "body": ""}
+            return a(404, _page.format(t="x", v="")) if path.endswith(".aspx") else a(200)
+        if n == "5":                                            # own error pages: only the colon tells
+            return a(400) if path.endswith(":") else a(404)
+        if n == "6":                                            # redirect to the real name
+            return a(302, location="http://intranet.corp.local/") if not name else a(200, x_aspnet_version="4.0.30319")
+        return a(404)
+    _h2 = {f"10.0.3.{i}": {"ports": _p(80, "Microsoft IIS httpd 10.0"), "hostscripts": {}} for i in (1, 2, 3, 5, 6, 7, 8)}
+    _h2["10.0.3.4"] = {"ports": {"8443/tcp": {"state": "open", "service": "http", "tunnel": "ssl", "product": "Microsoft HTTPAPI httpd 2.0",
+                       "scripts": {"ssl-cert": "Subject: commonName=portal.corp.local\nSubject Alternative Name: DNS:portal.corp.local, DNS:*.corp.local"}},
+                                 "5985/tcp": {"state": "open", "service": "http", "product": "Microsoft HTTPAPI httpd 2.0", "scripts": {}}},
+                       "hostscripts": {}}
+    _of, W.fetch = W.fetch, _site
+    try:
+        w5, _ = W.collect(_h2)
+    finally:
+        W.fetch = _of
+    g_ = {x["ip"].rsplit(".", 1)[1]: x for x in w5["iis"]}
+    f54 = _run1(web=w5, hosts=_h2, live=sorted(_h2), tcp_done=sorted(_h2), nxc={})["NWATCH-054"]
+    st_ = {n: checks.aspnet_state(x["build"], x["date"])[0] if x["aspnet"] == "yes" else x["aspnet"] for n, x in g_.items()}
+    okD = (st_ == {"1": "OPEN", "2": "OPEN", "3": "REVIEW", "4": "REVIEW", "5": "REVIEW", "6": "REVIEW", "7": "REVIEW", "8": "no"}
+           and g_["2"]["date"] == "2026-10-14" and not g_["7"]["date"] and g_["4"]["name"] == "portal.corp.local"
+           and g_["6"]["name"] == "intranet.corp.local" and "10.0.3.8:80" in f54["note"] and f54["status"] == "OPEN"
+           and not any("*" in n for _, n, _ in _seen) and all(re.fullmatch(r"/[\w./?=&:-]*", p) for *_, p in _seen))
+    print(f"[{'ok ' if okD else 'FAIL'}] NWATCH-054: ASP.NET in folders and behind host names, file date of System.Web.dll (third-party scripts ignored)")
+    fails += not okD
+
+    def _serve(parts, wait=0.0, tls=None):                   # one answer from a real socket
+        srv = _so.create_server(("127.0.0.1", 0))
+
+        def go():
+            c, _ = srv.accept()
+            if tls:
+                c = tls.wrap_socket(c, server_side=True)
+            with c:
+                c.recv(4096)
+                try:
+                    for x in parts:
+                        c.sendall(x)
+                        time.sleep(wait)
+                except OSError:
+                    pass
+            srv.close()
+        import time
+        _th.Thread(target=go, daemon=True).start()
+        return srv.getsockname()[1]
+    import time as _ti
+    g1 = W.fetch("127.0.0.1", _serve([b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: b\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"]), False, "/")
+    g2 = W.fetch("127.0.0.1", _serve([b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * (W.MAX_ANSWER * 2)]), False, "/")
+    _ot, W.TIMEOUT = W.TIMEOUT, 0.5
+    _t0 = _ti.monotonic()
+    try:
+        W.fetch("127.0.0.1", _serve([b"H"] * 40, wait=0.1), False, "/")
+        g3 = False
+    except (OSError, ValueError):
+        g3 = _ti.monotonic() - _t0 < 1.5
+    finally:
+        W.TIMEOUT = _ot
+    import certs as _ce                                      # self-signed server, as usual for vCenter
+    import ssl as _ssl
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        _ce.make(Path(_td), "vc.corp.local")
+        _cx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+        _cx.load_cert_chain(f"{_td}/selfsigned.pem", f"{_td}/selfsigned.key")
+    g4 = W.parse_vcenter(W.fetch("127.0.0.1", _serve([b"HTTP/1.1 200 OK\r\n\r\n" + _about("vpx", "8.0.3", "25600417").encode()], tls=_cx),
+                                 True, "/sdk", body=W.SOAP)["body"])
+    okF = g4 == {"version": "8.0.3", "build": "25600417"} and g1["body"] == "abcde" and g1["headers"]["x-a"] == "b" and len(g2["body"]) <= W.MAX_ANSWER and g3
+    print(f"[{'ok ' if okF else 'FAIL'}] web versions: answers limited in size and total time (also when sent byte by byte), TLS with a self-signed certificate")
+    fails += (not okW) + (not okC) + (not okY) + (not okF)
+
     # optional live mode (web console): merged state header, re-check markers, own comparison label, extra links
     lv = report.render(data, base, prev, [prev, data], cfg, title="Current state",
                        live={"as_of": "2026-12-06T14:58:00", "base": prev["started"], "rechecks": ["06 Dec 14:58"],

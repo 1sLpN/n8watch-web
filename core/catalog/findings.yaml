@@ -53,3 +53,6 @@ findings:
   - {id: NWATCH-049, title: "General – Certificate ESC6/ESC16 (CA allows Subject Alternative Name)", group: ad, severity: high, count: domain}
   - {id: NWATCH-050, title: "Active Directory – Tier-0 accounts not in Protected Users", group: ad, severity: medium, count: hosts}
   - {id: NWATCH-051, title: "NTLM – Domain controllers accept NTLMv1", group: relay, severity: high, count: hosts}
+  - {id: NWATCH-052, title: "Exchange – Known exploited version (CVE-2026-42897)", group: surface, severity: critical, count: hosts}
+  - {id: NWATCH-053, title: "vCenter – Known exploited version (three CVEs from 2026)", group: surface, severity: critical, count: hosts}
+  - {id: NWATCH-054, title: "IIS – ASP.NET Remote Code Execution \"NemesIIS\" (CVE-2026-142748)", group: surface, severity: critical, count: hosts}

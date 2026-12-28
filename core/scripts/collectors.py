@@ -865,6 +865,19 @@ def nmap_tcp(r: Runner, cfg: dict, live: Path, light: bool = False) -> dict:
     return parse_nmap_xml(out)
 
 
+def web_versions(r: Runner, hosts: dict) -> dict:
+    """Versions of Exchange, vCenter and ASP.NET without a logon (webversions.py), after the port scan."""
+    import webversions as W
+    t0 = time.time()
+    if r.ui:
+        r.ui.cmd_start("web_versions", "HTTP(S) requests for the versions of Exchange, vCenter and ASP.NET (no logon)")
+    res, lines = W.collect(hosts)
+    write_private(r.raw / "web_versions.txt", "\n".join(lines) + "\n")
+    if r.ui:
+        r.ui.cmd_end("web_versions", time.time() - t0)
+    return res
+
+
 def nmap_udp(r: Runner, cfg: dict, live: Path) -> dict:
     sc = cfg["scan"]
     out = r.raw / "nmap_udp.xml"

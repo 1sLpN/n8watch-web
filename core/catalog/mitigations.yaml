@@ -270,3 +270,15 @@ M22:
     - "Set an account lockout threshold (e.g. 10 attempts / 15 min)"
     - "SIEM rule for bursts of 4768 (failure code 0x6) and 4771 from one source"
   check: "Get-ADDefaultDomainPasswordPolicy | Select LockoutThreshold, LockoutDuration"
+
+M23:
+  title: Close known exploited vulnerabilities (Exchange, vCenter, ASP.NET on IIS)
+  where: Affected servers, patch management
+  effort: medium
+  findings: [NWATCH-052, NWATCH-053, NWATCH-054]
+  before: "Take a backup or snapshot, plan a restart. These vulnerabilities are actively exploited – check the servers for signs of an attack as well, an update does not remove an attacker."
+  steps:
+    - "Exchange: install the current security update (2016/2019 only with ESU, otherwise move to Exchange SE)"
+    - "vCenter: update to 8.0 U3m, 9.0.2.0300 or 9.1.2 or later; allow access only from the management network"
+    - "IIS with ASP.NET: .NET Framework update of 8 December 2026 and IIS update of 10 December 2026, then restart the server"
+  check: "(Get-Item $env:windir\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Web.dll).VersionInfo.ProductVersion   # 4.8.1: 4.8.9366.0 · 4.8: 4.8.4813.0 · 4.6.2–4.7.2: 4.7.4152.0 or higher"
