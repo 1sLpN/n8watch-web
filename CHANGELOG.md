@@ -6,17 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Added
-
-- NWATCH-052: Exchange servers with a build that is affected by CVE-2026-42897.
-- NWATCH-053: vCenter with a build that is affected by CVE-2026-59310, CVE-2026-123890 or CVE-2026-123903.
-- NWATCH-054: IIS with ASP.NET and CVE-2026-142748 ("NemesIIS"). Sites are asked by address and by the
-  host names known from DNS, certificates and NTLM. Open if an error page shows an affected build or the file date of
-  `System.Web.dll` is older than the fix, review if ASP.NET runs but shows neither.
-- All three only read versions without a logon (new part of the `tcp` step) – no exploit test. An affected version is not
-  always exploitable.
-
-## [1.0.0] – 2026-12-23
+## [1.0.0] – 2026-12-28
 
 First stable release. Console, root worker and the hardened scanner core (`core/`) are tested and released together.
 
@@ -38,6 +28,18 @@ First stable release. Console, root worker and the hardened scanner core (`core/
   (1 · up to 5 devices 1.25 · up to 20 1.5 · more than 20 2), capped at 100 per group; the overall score is the
   highest group score.
 - Self-contained HTML report and `result.json` per run, compared with the previous runs.
+
+### Known exploited versions
+
+Three more checks in the group attack surface – 54 checks in total, 15 of them attack surface.
+
+- NWATCH-052: Exchange servers with a build that is affected by CVE-2026-42897.
+- NWATCH-053: vCenter with a build that is affected by CVE-2026-59310, CVE-2026-123890 or CVE-2026-123903.
+- NWATCH-054: IIS with ASP.NET and CVE-2026-142748 ("NemesIIS"). Sites are asked by address and by the
+  host names known from DNS, certificates and NTLM. Open if an error page shows an affected build or the file date of
+  `System.Web.dll` is older than the fix, review if ASP.NET runs but shows neither.
+- All three only read versions without a logon (new part of the `tcp` step) – no exploit test. An affected version is not
+  always exploitable.
 
 ### Web console
 
