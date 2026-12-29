@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.0] – 2026-12-29
+
 ### Added
 
 - The version is shown in the header of the setup wizard and, after signing in, in the footer of the web console.
@@ -163,5 +165,6 @@ Three more checks in the group attack surface – 54 checks in total, 15 of them
 - Documentation: the MSSQL EPA check logs on to every SQL instance in the scan scope, not only to the allowlist
   (`mssql_epa.only_allowlist: true` restricts it).
 
-[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/1sLpN/n8watch-web/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/1sLpN/n8watch-web/releases/tag/v1.0.0
