@@ -119,15 +119,22 @@ class Privs:
 def db_owner(db: Path) -> tuple[int, int]:
     """Owner of the database folder; if it does not exist yet: the sudo user (it is created for them)."""
     d = Path(db).parent
+    for p in Path(os.path.abspath(d)).parents:              # a link further up only from root (e.g. /var/run)
+        if p.is_symlink() and os.lstat(p).st_uid != 0:
+            raise PrivError(f"[-] {p} is a symlink that does not belong to root – refusing")
     try:
         st = os.lstat(d)
     except FileNotFoundError:
         uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
-        if os.geteuid() == 0 and uid:
+        if os.geteuid() == 0 and uid and int(uid):
             return int(uid), int(gid or uid)
+        if os.getuid() == 0:
+            raise PrivError(f"[-] {d} does not exist – create it first, it must belong to the web user (setup.sh does that)")
         return os.geteuid(), os.getegid()
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise PrivError(f"[-] {d} is not a plain folder (symlink?) – refusing")
+    if st.st_uid == 0 and os.getuid() == 0:                 # there would be no rights to give up
+        raise PrivError(f"[-] {d} belongs to root – it must belong to the web user, who is not root")
     return st.st_uid, st.st_gid
 
 

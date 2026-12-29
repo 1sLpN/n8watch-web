@@ -1,0 +1,15 @@
+<div class="vbar" role="group" aria-label="Views of the current state"><span class="vlab">View</span>
+{% macro star(on) %}{% if on %} <span class="vstar" title="Opens first for you" aria-label="(opens first for you)">★</span>{% endif %}{% endmacro %}
+<a class="chip{{ ' on' if not cur and not new }}" href="/?v=all"{{ ' aria-current="page"'|safe if not cur and not new }}>Everything{{ star(not start) }}</a>
+{% for v in views %}<a class="chip{{ ' on' if cur and cur.id == v.id }}" href="/?v={{ v.id }}"{{ ' aria-current="page"'|safe if cur and cur.id == v.id }}>{{ v.name }}{{ ' (only me)' if not v.shared }}{{ star(start == v.id) }}</a>
+{% endfor %}
+{% if new %}<span class="chip on" aria-current="page">{{ form.name or 'New view' }}</span>{% endif %}
+<span class="spacer"></span>
+{% if not form %}
+{% if (cur and start != cur.id) or (not cur and start) %}<form method="post" action="/views/start"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ cur.id if cur else 0 }}"><button type="submit" class="btn">Open this first</button></form>{% endif %}
+{% if can_edit %}<a class="btn" href="/?v={{ cur.id }}&amp;edit=1">Edit view</a>{% endif %}
+<a class="btn" href="/?v=new">+ New view</a>
+{% endif %}
+</div>
+{% if msg %}<div class="vmsg" role="status">✓ {{ msg }}</div>{% endif %}
+{% if err or qerr %}<div class="vmsg bad" role="alert">✕ {{ err or qerr }}</div>{% endif %}

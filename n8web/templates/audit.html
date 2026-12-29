@@ -39,7 +39,7 @@
 {% set ac = '#57b8ff' if e.action == 'mark.reviewed' else ('#a9b6c9' if e.action in ('mark.accepted', 'mark.revoke') else ('#ff465a' if e.action.endswith('failed') else '#ff9d3c')) %}
 <td><span class="actpill" style="color:{{ ac }};border-color:{{ ac }}">{{ e.action }}</span></td>
 <td class="mono small" style="overflow-wrap:anywhere">{{ e.object|person }}</td>
-<td class="small muted">{{ e.details.reason or '' }}{% if e.details.expires %} · until {{ e.details.expires }}{% endif %}{% if e.details.owner %} · owner {{ e.details.owner }}{% endif %}{% if e.details.mark_id %} · #{{ e.details.mark_id }}{% endif %}</td></tr>
+<td class="small muted">{% if e.action.startswith(('checks.', 'profile.')) and e.details.checks %}{% if e.action == 'checks.off' %}{% for c, w in e.details.reasons|dictsort %}{{ c }}: {{ w }}{{ ' · ' if not loop.last }}{% endfor %}{% else %}{{ e.details.checks|join(', ')|replace('NWATCH-', '') }}{% if e.details.targets %} · {{ e.details.targets|join(', ') }}{% endif %}{% if e.details.time %} · {{ e.details.schedule }} {{ e.details.time }}{% endif %}{% if e.details.reason %} · {% endif %}{% endif %}{% endif %}{% if e.action.startswith('report.') and e.details.recipients %}{{ e.details.recipients|join(', ') }}{% if e.details.error %} · {{ e.details.error }}{% endif %}{% endif %}{{ e.details.reason or '' }}{% if e.details.expires %} · until {{ e.details.expires }}{% endif %}{% if e.details.owner %} · owner {{ e.details.owner }}{% endif %}{% if e.details.mark_id %} · #{{ e.details.mark_id }}{% endif %}</td></tr>
 {% else %}<tr><td colspan="5" class="muted">Nothing logged yet.</td></tr>
 {% endfor %}
 </tbody></table></div></section>

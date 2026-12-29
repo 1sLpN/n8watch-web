@@ -68,7 +68,7 @@ def strip(data: dict, gone: dict, ckey: dict | None = None) -> dict:
 
 
 def signature(con) -> tuple:
-    return tuple(con.execute("SELECT COUNT(*), MAX(id), MAX(revoked_at) FROM retired").fetchone())
+    return tuple(con.execute("SELECT COUNT(*), MAX(id), MAX(revoked_at), COUNT(revoked_at) FROM retired").fetchone())
 
 
 def create(con, cfg: dict, user: str, keys: list[str], reason: str, seen_now: set) -> int:

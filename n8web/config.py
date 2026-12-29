@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import sys
 from pathlib import Path
 
@@ -29,6 +30,7 @@ DEFAULTS = {
     "trusted_proxies": ["loopback"],               # auth entra: who may hand in ID tokens (the local Apache)
     "audit_log": "~/.local/share/n8watch-web/audit.jsonl",   # copy of every audit entry, one JSON per line (for the SIEM)
     "siem": {},                    # AUD-008: {host, port, transport tcp|tls, ca} – every audit entry as syslog to the SIEM
+    "mail": {},                    # worker.yaml only: mail server for the weekly reports (n8web/reports.py); empty = never sends
     "max_accept_days": 365,        # longest allowed risk acceptance
     "long_unseen_days": 30,        # hosts: "not seen for long" after this many days (they still count until retired)
     "archive": True,               # worker: weekly HTML snapshot of the current state + one HTML report per full run
@@ -47,6 +49,15 @@ DEFAULTS = {
     "max_jobs_per_hour": 20,       # scan requests per user and hour
     "n8watch_cmd": [],             # tests only: replaces [python3, <n8watch>/scripts/n8watch.py]
 }
+
+
+def version() -> str:
+    """Version of this release (file VERSION in the main folder, installed with the code); empty if it is missing."""
+    try:
+        v = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return v if re.fullmatch(r"\d+\.\d+\.\d+", v) else ""
 
 
 def home() -> Path:

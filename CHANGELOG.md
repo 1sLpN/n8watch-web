@@ -6,6 +6,74 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The version is shown in the header of the setup wizard and, after signing in, in the footer of the web console.
+  The sign-in page does not show it. It comes from the new file `VERSION`.
+- **Active checks**: choose in the console which checks run at all, to fit the tool to your own network. Operator role
+  with a reason, templates, suggestions from the last full scan and a preview of the scan steps. Switched-off checks do
+  not run anywhere and count no points; score, report, findings and trend say so and never show them as fixed.
+- **Scan profiles**: your own selection of checks with targets and a schedule. The scan steps follow from the checks, and
+  a profile updates only its own findings. New command line options `run --checks … --label …`.
+- The trend marks runs before which the selection of the checks changed.
+- Findings can be filtered by scan profile.
+- **Own views of the current state**: choose checks (by topic, by scan profile or one by one), severity, networks and which
+  blocks are shown, private or for everyone. The score is always the one of the whole network, and every view says how
+  many open findings are outside it. A finding that is open only in other networks shows as "Open elsewhere", never as
+  "No finding". Reports and the weekly archive stay complete.
+- **Weekly report by e-mail** per scan profile and for the full scan: day, time, recipients and content, with preview and
+  test e-mail. The e-mail holds only numbers and a link; the full report as an attachment can be switched on per profile.
+  Every report is kept in the archive.
+- E-mail needs a mail server set up on the scanner (`sudo ./setup.sh`, Optional setup). Always encrypted with a checked
+  certificate, recipients only in allowed domains, every sending in the audit log. Without it nothing is sent.
+- **E-mail through Microsoft 365** as a second way besides SMTP, to choose in *mail setup*: app registration with a certificate
+  instead of a password, port 443 only. The setup creates the certificate, prints the steps and commands to limit the app to
+  one mailbox, and tests that it cannot send as another one. An app that could send as every mailbox is refused. The console
+  warns before the certificate ends.
+- `n8web.py mail --to …` tests the mail setup from the command line.
+
+### Changed
+
+- The menu is grouped: *Current state*, *Results*, *Scans*, *History* and *Audit*. The groups fold out on mouseover,
+  click, touch and keyboard. All pages keep their addresses.
+- A job from the console now waits while another scan is running, instead of failing.
+- The setup wizard calls the entry for the mail server *mail setup* (`sudo ./setup.sh`, Optional setup).
+
+### Security
+
+- Sending a weekly report has a time limit for the whole conversation with the mail server, and during a scan only one
+  e-mail is sent per round, so a slow mail server cannot delay stopping a scan. The worker sends at most 100 e-mails in
+  24 hours.
+- A slow SIEM receiver no longer holds up the console, the worker or a scan: events are queued without waiting, and every
+  transfer has a time limit.
+- Text found during a scan can no longer disturb the data block of the HTML report.
+- Odd numbers in addresses and forms are answered with "not found" instead of an internal error.
+- `tools/release.sh` stops when the archive could not be written completely.
+- Sign-in: guesses from elsewhere no longer keep out a client that signed in with this name before, IPv6 clients count per
+  network, the code step has its own limit, and refused attempts are one audit entry per client instead of one each. A new
+  sign-in ends the session the browser had before, and sign-out, removal and role changes also count for a form that is
+  still being sent. Every Microsoft sign-in is recorded once, whichever page comes first.
+- Console: messages after an action are only shown when the console wrote them, error pages before the sign-in show neither
+  version nor last import, and the audit page shows names of private views only to their owner and reasons of failed
+  sign-ins only to operators. Changes of views and marks are limited per person and hour.
+- Scanner: answers of devices, broadcasts and AD attributes can no longer stop a step, slow down the evaluation, control
+  the terminal or be taken for the address of another host. One unreadable host in the nmap output no longer costs the
+  others, and the gap is reported. Own SNMP community names are hidden in findings and reports.
+- The password check on the command line follows the same rules for LDAP as the scan: only verified, or explicitly allowed.
+- Worker and setup never follow links in the web user's folders, refuse a database folder that belongs to root, and only
+  the worker's main loop delivers events to the SIEM. A long backlog is sent in parts.
+
+### Fixed
+
+- `scan_any_time: false` in `web.yaml` now also counts for the worker.
+- Renewing the certificate or changing the sign-in keeps scan limits and other settings in `web.yaml`; the previous file is
+  kept as a backup.
+- A weekly report that is already queued no longer goes to recipients removed meanwhile, or when it was switched off.
+- A damaged job no longer ends the worker, and a job waits until the latest selection of the checks is in place.
+- The uninstaller stops the services before the running scan jobs and also shreds the key of the mail setup.
+- With MSSQL EPA, an unusable answer of one server no longer ends the check for the others.
+- The console's content policy allows the redirect to Microsoft when signing out; browsers that check it blocked this step.
+
 ## [1.0.0] – 2026-12-28
 
 First stable release. Console, root worker and the hardened scanner core (`core/`) are tested and released together.

@@ -20,13 +20,22 @@ import json
 import os
 import socket
 import ssl
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from deadline import Deadline
+
+_GUARD = threading.Lock()
+_RUNNING: dict = {}                  # spool -> new events since the delivery thread started its round
+
+CHUNK = 1024 * 1024                 # sent and removed at a time: a long backlog gets shorter also over a slow line
 MAX_SPOOL = 20 * 1024 * 1024        # bytes; above it the oldest events are dropped (and counted)
 RETRY_AFTER = 60                    # seconds without a new connection attempt after a failure
-TIMEOUT = 3
+TIMEOUT = 3                         # for one read or write
+TOTAL = 10                          # for the whole transfer, however slowly the receiver answers
+DRAIN = 3                           # for the orderly end after everything was sent
 APP_RE = "n8watch"
 
 
@@ -36,7 +45,8 @@ def _status_path(spool: Path) -> Path:
 
 def status(spool: Path) -> dict:
     try:
-        return json.loads(_status_path(Path(spool)).read_text())
+        with os.fdopen(os.open(_status_path(Path(spool)), os.O_RDONLY | os.O_NOFOLLOW)) as fh:
+            return json.load(fh)
     except (OSError, ValueError):
         return {}
 
@@ -59,8 +69,8 @@ def frame(app: str, event: dict, host: str | None = None) -> bytes:
     return f"<110>{ts} {host} {app}[{os.getpid()}]: {msg}\n".encode()   # 110 = facility 13 (log audit), info
 
 
-def _connect(sc: dict):
-    s = socket.create_connection((str(sc["host"]), int(sc.get("port") or 514)), timeout=TIMEOUT)
+def _connect(sc: dict, limit: Deadline):
+    s = limit.connect(str(sc["host"]), int(sc.get("port") or 514))
     if str(sc.get("transport") or "tcp").lower() == "tls":
         ctx = ssl.create_default_context(cafile=sc.get("ca") or None)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -76,7 +86,8 @@ def _close(s) -> None:
             s = s.unwrap()
         s.shutdown(socket.SHUT_WR)
         s.settimeout(TIMEOUT)
-        while s.recv(4096):
+        end = time.monotonic() + DRAIN
+        while time.monotonic() < end and s.recv(4096):
             pass
     except (OSError, ssl.SSLError):
         pass
@@ -92,9 +103,9 @@ class Forwarder:
     def enabled(self) -> bool:
         return bool(self.sc.get("host"))
 
-    def send(self, event: dict, background: bool = False) -> bool:
+    def send(self, event: dict, background: bool = False, deliver: bool = True) -> bool:
         """Queue the event and try to deliver the backlog (background: in a thread, the caller does not wait for the
-        SIEM). Never raises: the audit trail must not stop the app."""
+        SIEM; deliver=False: only queue). Never raises: the audit trail must not stop the app."""
         if not self.enabled:
             return False
         try:
@@ -107,60 +118,135 @@ class Forwarder:
         except OSError as ex:
             self._fail(f"spool not writable: {ex.strerror}")
             return False
+        if not deliver:
+            return True
         if background:
-            import threading
-            threading.Thread(target=self.flush, daemon=True).start()
+            key = str(self.spool)
+            with _GUARD:                                   # one delivery thread per spool; it looks again when it is done
+                if key in _RUNNING:
+                    _RUNNING[key] = True
+                    return True
+                _RUNNING[key] = False
+            try:
+                threading.Thread(target=self._deliver, args=(key,), daemon=True).start()
+            except RuntimeError:                           # no thread available: the next event tries again
+                with _GUARD:
+                    _RUNNING.pop(key, None)
             return True
         return self.flush()
+
+    def _deliver(self, key: str) -> None:
+        while True:
+            try:
+                self.flush()
+            except Exception as ex:  # noqa: BLE001 – the entry in _RUNNING must go in any case
+                self._fail(f"{type(ex).__name__}: {ex}")
+            with _GUARD:
+                if not _RUNNING.get(key):
+                    _RUNNING.pop(key, None)
+                    return
+                _RUNNING[key] = False
 
     def flush(self, force: bool = False) -> bool:
         if not self.enabled:
             return False
-        st = status(self.spool)
-        if not force and st.get("last_error_at") and time.time() - st.get("last_error_at", 0) < RETRY_AFTER \
-                and (st.get("last_ok_at") or 0) < st.get("last_error_at", 0):
-            st["backlog"] = self._count()
-            self._save(st)
+        if self._pausing(force):
             return False                                   # recently failed: queue only, try again later
         try:
-            fd = os.open(self.spool, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            turn = os.open(self.spool.with_name(self.spool.name + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError as ex:
             return self._fail(f"spool not readable: {ex.strerror}")
-        with os.fdopen(fd, "r+b") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            data = fh.read()
-            dropped = 0
-            if len(data) > MAX_SPOOL:                      # keep the newest events
-                cut = data.find(b"\n", len(data) - MAX_SPOOL)
-                dropped = data[:cut + 1].count(b"\n")
-                data = data[cut + 1:]
-            if not data:
-                return True
-            try:
-                s = _connect(self.sc)
+        # one sender at a time; the queue itself is only locked for reading and trimming, never while the receiver is
+        # talked to – so writing an event never waits for the network
+        with os.fdopen(turn, "rb"):
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            if self._pausing(force):                       # the sender before us just failed
+                return False
+            end = time.monotonic() + TOTAL
+            while True:
+                left = self._send_chunk()
+                if left is None:
+                    return False
+                if not left or time.monotonic() >= end:    # the rest with the next event or tick
+                    return True
+
+    def _send_chunk(self) -> int | None:
+        """Deliver the oldest events (up to CHUNK bytes) -> number still waiting, None = failed"""
+        try:
+            data, dropped = self._take()
+        except OSError as ex:
+            self._fail(f"spool not readable: {ex.strerror}")
+            return None
+        if not data:
+            return 0
+        try:
+            with Deadline(TOTAL, TIMEOUT) as limit:
+                s = _connect(self.sc, limit)
                 try:
                     s.sendall(data)
+                    if limit.expired:
+                        raise TimeoutError("time limit of the transfer reached")
                     _close(s)
                 finally:
                     s.close()
-            except (OSError, ssl.SSLError) as ex:
-                fh.seek(0)
-                fh.truncate()
-                fh.write(data)
-                fh.flush()
-                return self._fail(f"{type(ex).__name__}: {ex}", dropped)
-            fh.seek(0)
-            fh.truncate()
+        except (OSError, ssl.SSLError) as ex:
+            self._fail(f"{type(ex).__name__}: {ex}", dropped)
+            return None
+        try:
+            left = self._drop(len(data))
+        except OSError as ex:
+            self._fail(f"spool not writable: {ex.strerror}", dropped)
+            return None
         st = status(self.spool)
-        st.update(last_ok_at=int(time.time()), backlog=0, sent=int(st.get("sent", 0)) + data.count(b"\n"),
+        st.update(last_ok_at=int(time.time()), backlog=left, sent=int(st.get("sent", 0)) + data.count(b"\n"),
                   dropped=int(st.get("dropped", 0)) + dropped, target=self._target())
         st.pop("failing_since", None)
         self._save(st)
+        return left
+
+    def _pausing(self, force: bool) -> bool:
+        st = status(self.spool)
+        if force or not st.get("last_error_at") or time.time() - st["last_error_at"] >= RETRY_AFTER \
+                or (st.get("last_ok_at") or 0) >= st["last_error_at"]:
+            return False
+        st["backlog"] = self._count()
+        self._save(st)
         return True
+
+    def _open(self):
+        fh = os.fdopen(os.open(self.spool, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return fh
+
+    def _take(self) -> tuple[bytes, int]:
+        """The oldest events that are waiting, up to CHUNK bytes (they stay in the queue until they were sent)
+        -> (events, number of events dropped as too many)."""
+        def first(data: bytes) -> bytes:
+            return data if len(data) <= CHUNK else data[:(data.rfind(b"\n", 0, CHUNK) + 1) or data.find(b"\n") + 1 or len(data)]
+        with self._open() as fh:
+            data = fh.read()
+            if len(data) <= MAX_SPOOL:
+                return first(data), 0
+            cut = data.find(b"\n", len(data) - MAX_SPOOL)  # keep the newest events
+            dropped, data = data[:cut + 1].count(b"\n"), data[cut + 1:]
+            fh.seek(0)
+            fh.truncate()
+            fh.write(data)
+            return first(data), dropped
+
+    def _drop(self, n: int) -> int:
+        """Remove the n bytes that were sent. -> number of events that came in meanwhile"""
+        with self._open() as fh:
+            fh.seek(n)
+            rest = fh.read()
+            fh.seek(0)
+            fh.truncate()
+            fh.write(rest)
+            return rest.count(b"\n")
 
     def _count(self) -> int:
         try:
-            with open(self.spool, "rb") as fh:
+            with os.fdopen(os.open(self.spool, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:
                 return fh.read().count(b"\n")
         except OSError:
             return 0

@@ -15,6 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 KINDS = ("reviewed", "accepted")
+QUEUE_ONLY = False         # set in processes that switch between root and the database owner: they only queue events for
+                           # the SIEM; siem_tick of the worker delivers them, never a thread beside a change of rights
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -150,6 +152,17 @@ def apply(data: dict, marks: list[dict], ckey: dict | None = None) -> tuple[dict
     return out, notes, cnt
 
 
+MAX_CHANGES = {"view.": 100, "mark.": 3000}       # audit entries of one kind per person and hour
+
+
+def quota(con, user: str, prefix: str, more: int = 1) -> bool:
+    """May this person write `more` further entries of this kind? One person cannot flood the audit log and the SIEM."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+    n = con.execute("SELECT COUNT(*) FROM audit WHERE user=? AND substr(action,1,?)=? AND ts>?",
+                    (user, len(prefix), prefix, since)).fetchone()[0]
+    return n + more <= MAX_CHANGES[prefix]
+
+
 # ---- writing ---------------------------------------------------------------------------------------
 def audit(con, cfg: dict, user: str, action: str, obj: str, details: dict) -> None:
     ts = _now()
@@ -181,7 +194,7 @@ def forward(cfg: dict, event: dict) -> None:
     """AUD-008: every audit entry also to the SIEM (spooled while it is unreachable, never blocks the app)."""
     fw = siem_forwarder(cfg)
     if fw is not None:
-        fw.send(event, background=True)          # queued now, delivered without holding up the request
+        fw.send(event, background=not QUEUE_ONLY, deliver=not QUEUE_ONLY)     # queued now, delivered without holding up the request
 
 
 def _validate(cfg: dict, fid: str, device: str, kind: str, reason: str, expires: str,
@@ -226,7 +239,10 @@ def create(con, cfg: dict, user: str, fid: str, device: str, kind: str, reason: 
     _validate(cfg, fid, device, kind, reason, expires, valid_fids, valid_devices)
     with con:
         # one active mark per scope: a new one replaces the old (revoked, kept for the record)
-        old = con.execute("SELECT id FROM marks WHERE fid=? AND device=? AND revoked_at IS NULL", (fid, device)).fetchall()
+        old = con.execute("SELECT * FROM marks WHERE fid=? AND device=? AND revoked_at IS NULL", (fid, device)).fetchall()
+        if len(old) == 1 and (old[0]["kind"], old[0]["reason"], old[0]["owner"] or "", old[0]["expires"] or "", old[0]["created_by"]) \
+                == (kind, reason, owner, expires, user):
+            return old[0]["id"]                        # exactly this mark exists
         for o in old:
             con.execute("UPDATE marks SET revoked_by=?, revoked_at=?, revoke_reason=? WHERE id=?",
                         (user, _now(), "replaced by a new mark", o["id"]))
@@ -241,6 +257,8 @@ def create(con, cfg: dict, user: str, fid: str, device: str, kind: str, reason: 
 
 def revoke(con, cfg: dict, user: str, mid: int, reason: str = "") -> None:
     reason = (reason or "").strip()[:500]
+    if not quota(con, user, "mark."):
+        raise MarkError("too many changes in the last hour – try again later")
     with con:
         m = con.execute("SELECT * FROM marks WHERE id=? AND revoked_at IS NULL", (mid,)).fetchone()
         if not m:

@@ -1,0 +1,31 @@
+{% set sp = form.spec %}{% set prof = sp.profile or form.src == 'profile' %}
+<aside class="vedit" aria-label="{{ 'New view' if new else 'Edit view' }}">
+<form method="post" action="/views" data-view="{{ 'new' if new else cur.id }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">{% if not new %}<input type="hidden" name="id" value="{{ cur.id }}">{% endif %}
+<h2>{{ 'New view' if new else 'Edit view' }}</h2>
+<label class="vf">Name<input name="name" required minlength="2" maxlength="60" value="{{ form.name }}" placeholder="for example Server team"></label>
+<fieldset><legend>Checks</legend>
+  <label class="vr"><input type="radio" name="src" value="topic"{{ ' checked' if not prof }}> By topic <span class="mut">(none selected = all)</span></label>
+  <div class="vchips" data-src="topic">{% for key, name, _i in topics %}<label class="vchip"><input type="checkbox" name="topic" value="{{ key }}"{{ ' checked' if key in sp.topics }}><span>{{ name }}</span></label>{% endfor %}</div>
+  <label class="vr"><input type="radio" name="src" value="profile"{{ ' checked' if prof }}{{ ' disabled' if not profs }}> The checks of a scan profile{% if not profs %} <span class="mut">(no profile yet)</span>{% endif %}</label>
+  {% if profs %}<select name="profile" data-src="profile" aria-label="Scan profile">{% for p in profs %}<option value="{{ p.id }}"{{ ' selected' if p.id == sp.profile }}>{{ p.name }}</option>{% endfor %}</select>{% endif %}
+</fieldset>
+<fieldset><legend>Severity</legend>
+  <label class="vr"><input type="radio" name="sev" value="all"{{ ' checked' if sp.sev != 'high' }}> All</label>
+  <label class="vr"><input type="radio" name="sev" value="high"{{ ' checked' if sp.sev == 'high' }}> High and critical</label></fieldset>
+<fieldset><legend>Networks <span class="mut">(none selected = all)</span></legend>
+  <div class="vnets">{% for n, c in nets %}<label class="vr"><input type="checkbox" name="net" value="{{ n }}"{{ ' checked' if n in sp.nets }}> <span class="mono">{{ n }}</span> <span class="mut">{{ c }} host{{ 's' if c != 1 }}</span></label>{% endfor %}</div>
+  <label class="vf">Other networks<input name="nets" class="mono" value="{{ more_nets|join(', ') }}" placeholder="10.0.0.0/16"></label></fieldset>
+<fieldset><legend>Blocks and their order</legend>
+  <ol class="vblocks">{% for k in sp.order %}<li data-pos><label class="vr"><input type="checkbox" name="show" value="{{ k }}"{{ ' checked' if k in sp.show }}> {{ blocks[k] }}</label><input type="number" name="pos_{{ k }}" value="{{ loop.index }}" min="1" max="99" aria-label="Position of {{ blocks[k] }}"><span class="vmove" hidden><button type="button" class="btn" data-up aria-label="Move {{ blocks[k] }} up">↑</button><button type="button" class="btn" data-down aria-label="Move {{ blocks[k] }} down">↓</button></span></li>{% endfor %}</ol>
+  <div class="mut">The exposure score is always on top.</div></fieldset>
+<fieldset><legend>Who sees it</legend>
+  <label class="vr"><input type="radio" name="who" value="me"{{ ' checked' if not form.shared }}> Only me</label>
+  <label class="vr"><input type="radio" name="who" value="all"{{ ' checked' if form.shared }}{{ ' disabled' if not analyst }}> Everyone{% if not analyst %} <span class="mut">(analyst role)</span>{% endif %}</label>
+  <label class="vr"><input type="checkbox" name="start" value="1"{{ ' checked' if form.start }}> Open this view first for me</label></fieldset>
+<div class="mut">A view only filters and arranges this page. Scans, findings, reports and the archive stay complete.</div>
+<div class="vacts"><button type="submit" class="btn vprim">Save view</button><a class="btn" href="/?v={{ 'all' if new else cur.id }}">Cancel</a>
+{% if not new %}<button type="submit" class="btn" form="vdel">Delete</button>{% endif %}</div>
+</form>
+{% if not new %}<form method="post" action="/views/{{ cur.id }}/delete" id="vdel" data-ask="Delete the view {{ cur.name }}? No finding is changed."><input type="hidden" name="csrf" value="{{ csrf }}"></form>{% endif %}
+</aside>

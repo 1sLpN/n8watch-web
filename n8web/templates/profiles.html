@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Scan profiles{% endblock %}
+{% block main %}
+{% set op = ident.can('operate') %}
+<div class="head"><div class="hero" style="margin:0"><div class="eyebrow">Scan profiles</div><h1 style="margin-bottom:6px">Build your own scan</h1>
+<div class="muted">A profile is a part of your <a href="/checks">active checks</a>. It updates only its own findings; everything else keeps its last state.</div></div>
+{% if op %}<a class="btn primary" href="/profiles?p=new">New profile</a>{% endif %}</div>
+{% if err %}<div class="flash err" role="alert">✕ {{ err }}</div>{% endif %}
+<div class="row">
+<section class="pcards">
+  <a class="pcard{{ ' on' if not cur and not new }}" href="/profiles?p=full"><b>Full scan</b><span class="small muted">{{ sel.active|length }} checks · whole scope</span><span class="mono small">{% set ft = timers|selectattr('name', 'equalto', 'full')|list %}{{ 'next: ' ~ ft[0].next|dt('%a %d %b %H:%M') if ft and ft[0].next else 'schedule of the scanner' }}</span>{% if 0 in rep_on %}<span class="mono small accent">report {{ rep_on[0] }}</span>{% endif %}</a>
+  {% for p in rows %}
+  <a class="pcard{{ ' on' if cur and cur.id == p.id }}" href="/profiles?p={{ p.id }}"><b>{{ p.name }}</b><span class="small muted">{{ p.on|length }} check{{ 's' if p.on|length != 1 }}{% if p.n_off %} ({{ p.n_off }} more switched off){% endif %} · {{ p.targets|join(', ')|truncate(60) if p.targets else 'whole scope' }}</span><span class="mono small">{{ p.when }}</span>{% if p.id in rep_on %}<span class="mono small accent">report {{ rep_on[p.id] }}</span>{% endif %}</a>
+  {% else %}<div class="note">No profile yet. {% if op %}Start with an example: {% for k, n in examples or [('ad', 'AD hygiene'), ('cve', 'Critical CVEs')] %}<a href="/profiles?p=new&amp;ex={{ k }}">{{ n }}</a>{{ ' · ' if not loop.last }}{% endfor %}{% endif %}</div>
+  {% endfor %}
+</section>
+<div class="pmain">
+{% if not cur and not new %}
+<section class="card">
+  <h2>Full scan</h2>
+  <p style="margin:0">Always contains all <a href="/checks">active checks</a>, so it has no list of its own.</p>
+  <div><div class="fl">Scan steps, set automatically</div><div class="steps">{% for s in full_steps %}<span class="step">{{ s }}</span>{% endfor %}</div></div>
+  <div class="muted small">Its schedule is set on the scanner: sudo ./setup.sh → Optional setup → schedule.</div>
+  {% if op and allow_full %}<div class="acts end"><a class="btn primary" href="/scans?kind=full">Use in a new scan</a></div>{% endif %}
+</section>
+{% else %}
+<section class="card">
+  <form method="post" action="/profiles" class="markform" data-profile data-busy='{{ busy|tojson }}' data-hoststeps="{{ host_steps|join(' ') }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ f.id or '' }}">
+  <h2>{{ f.name if f.id else 'New profile' }}</h2>
+  <div class="two"><label class="fld">Name<input name="name" required minlength="2" maxlength="60" value="{{ f.name }}"{{ ' disabled' if not op }}></label>
+  <label class="fld">Description (optional)<input name="note" maxlength="200" value="{{ f.note or '' }}"{{ ' disabled' if not op }}></label></div>
+  {% set hosts = f.targets or f.where == 'hosts' or not allow_full %}
+  <fieldset><legend class="fl">Targets</legend><div class="seg2"><label><input type="radio" name="where" value="all"{{ ' checked' if not hosts }}{{ ' disabled' if not op or not allow_full }}> Whole scope</label><label><input type="radio" name="where" value="hosts"{{ ' checked' if hosts }}{{ ' disabled' if not op }}> Hosts or networks</label></div>
+  <label class="fld" data-hosts>IP, network (CIDR) or host name, at most {{ max_addr }} addresses. Names are saved as their current address.<textarea name="targets" rows="3" class="mono" placeholder="10.0.10.21&#10;10.0.30.0/24"{{ ' disabled' if not op }}>{{ f.targets|join('\n') }}</textarea></label></fieldset>
+  <fieldset><legend class="fl">Checks</legend>
+    <input type="search" class="mh-q js-only" data-q placeholder="Search checks…" aria-label="Search checks" hidden>
+    <div class="chips js-only" hidden>{% for key, name, _i in topics %}<button type="button" class="chip" data-topic="{{ key }}"{{ ' disabled' if not op }}>{{ name }}</button>{% endfor %}</div>
+    <div class="mh-list">
+    {% for r in checks if not r.manual %}
+      {% if not r.active and r.fid in f.checks %}<input type="hidden" name="check" value="{{ r.fid }}">{% endif %}
+      <label class="mh-row{{ ' dis' if not r.active }}" data-text="{{ r.fid }} {{ r.title|lower }}" data-topic="{{ r.topic }}" data-needs="{{ r.needs|join(' ') }}"><input type="checkbox" name="check" value="{{ r.fid }}"{{ ' checked' if r.fid in f.checks }}{{ ' disabled' if not r.active or not op }}><span class="mh-n"><b>{{ r.title }}</b><small>{{ r.fid }}{% if not r.active %} · off in the active checks{{ ', skipped until it is switched on again' if r.fid in f.checks }}{% endif %}</small></span><span class="mh-ip">{{ r.needs|join(' ') }}</span></label>
+    {% endfor %}</div>
+    <div class="muted small" data-count></div>
+  </fieldset>
+  <div class="js-only" hidden><div class="fl">Scan steps, set automatically</div><div class="steps" data-steps="{{ steps_all|join(' ') }}"></div><div class="small wasopen" data-stepwarn></div></div>
+  <fieldset><legend class="fl">Schedule</legend>
+    <div class="seg2">{% for k, v in [('none', 'By hand'), ('daily', 'Every day'), ('weekdays', 'Mon to Fri'), ('weekly', 'Weekly')] %}<label><input type="radio" name="schedule" value="{{ k }}"{{ ' checked' if f.schedule == k }}{{ ' disabled' if not op }}> {{ v }}</label>{% endfor %}</div>
+    <div class="when" data-when><label data-day>Day <select name="day" class="sel"{{ ' disabled' if not op }}>{% for d in days %}<option value="{{ loop.index0 }}"{{ ' selected' if f.day == loop.index0 }}>{{ d }}</option>{% endfor %}</select></label>
+    <label>Time <input type="time" name="time" class="sel" value="{{ f.time or '07:00' }}"{{ ' disabled' if not op }}></label>
+    <span class="small wasopen" data-over>{% if f.over %}Overlaps with {{ f.over|join(', ') }}. It waits until the other scan has finished.{% endif %}</span></div>
+    <div class="muted small">Time of the scanner. The worker must be running at that time – a missed start is not caught up.</div>
+  </fieldset>
+  {% if op %}<div class="acts end">{% if f.id %}<button type="submit" class="btn" form="delprof">Delete profile</button><a class="btn" href="/scans?profile={{ f.id }}">Use in a new scan</a>{% endif %}<button type="submit" class="btn primary">Save profile</button></div>
+  {% else %}<div class="muted small">Changing profiles needs the operator role – you are {{ ident.role }}.</div>{% endif %}
+  </form>
+  {% if op and f.id %}<form method="post" action="/profiles/{{ f.id }}/delete" id="delprof" data-confirm="Delete the profile {{ f.name }}? Its results stay."><input type="hidden" name="csrf" value="{{ csrf }}"></form>{% endif %}
+</section>
+{% endif %}
+{% if rep %}{% include "weekly_form.html" %}{% endif %}
+</div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/checks.js"></script>{% endblock %}

@@ -7,6 +7,7 @@ Colours only in a terminal; off with NO_COLOR=1 or when redirected to a file. Fu
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import threading
@@ -56,7 +57,10 @@ class UI:
 
     secrets: list = []                   # masked in the run log and on the terminal
 
+    _CTRL = re.compile(r"\x1b(?!\[[0-9;]*m)|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]")   # everything but colours, tab, newline
+
     def _mask(self, msg: str) -> str:
+        msg = self._CTRL.sub("?", msg)       # names reported by devices must not control the terminal
         for sec in self.secrets:
             if sec:
                 msg = msg.replace(sec, "********")

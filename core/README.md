@@ -141,6 +141,7 @@ Technical details – what runs when, and how each finding is decided: [docs/TEC
 scripts/n8watch.py      entry point: run, report, status, compare, …
 scripts/collectors.py   nmap, NetExec, certipy, RelayInformer, passive listener
 scripts/checks.py       evaluation per finding (NWATCH-001 … 054)
+scripts/selection.py    which checks run (active checks, scan profiles) and the steps they need
 scripts/scoring.py      exposure score
 scripts/changes.py      run-to-run comparison, device identity
 scripts/history.py      history per finding and host
@@ -149,6 +150,7 @@ scripts/report.py       HTML report
 scripts/webversions.py  versions of Exchange, vCenter and ASP.NET without a logon
 scripts/passive.py      passive listener (NBT-NS, LLMNR, mDNS) – sends nothing
 scripts/siem.py         audit and run events as syslog to the SIEM
+scripts/deadline.py     one time limit for a whole network conversation (SIEM, e-mail)
 scripts/trust.py        trust check of code, interpreter and configuration
 scripts/supplychain.py  pinned third-party tools (RelayInformer) – verified before use
 scripts/config_schema.py strict configuration schema

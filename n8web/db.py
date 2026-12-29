@@ -105,6 +105,74 @@ MIGRATIONS = [
         until INTEGER NOT NULL          -- end of its ID token (epoch); removed afterwards
     );
     """,
+    # 7 – which checks run at all (base selection, append only: the newest row per check counts) and scan profiles
+    """
+    CREATE TABLE check_selection (
+        id INTEGER PRIMARY KEY,
+        fid TEXT NOT NULL,
+        active INTEGER NOT NULL,        -- 1 on, 0 off
+        reason TEXT NOT NULL,
+        was TEXT,                       -- JSON {status, n, as_of}: state of the finding when it was switched off
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX check_selection_fid ON check_selection(fid, id);
+    CREATE TABLE check_hints (
+        kind TEXT PRIMARY KEY,          -- suggestion somebody answered with "Keep as is"
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE profiles (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        checks TEXT NOT NULL,           -- JSON list of finding IDs
+        targets TEXT NOT NULL,          -- JSON list of IPs/networks, [] = whole scope
+        schedule TEXT NOT NULL DEFAULT 'none' CHECK (schedule IN ('none', 'daily', 'weekdays', 'weekly')),
+        day INTEGER, time TEXT,         -- weekly: 0 = Monday; HH:MM local time of the scanner
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+        updated_by TEXT, updated_at TEXT, deleted_by TEXT, deleted_at TEXT,
+        last_queued TEXT
+    );
+    CREATE UNIQUE INDEX profiles_name ON profiles(lower(name)) WHERE deleted_at IS NULL;
+    ALTER TABLE jobs ADD COLUMN profile_id INTEGER;
+    ALTER TABLE jobs ADD COLUMN label TEXT;     -- name of the scan profile when the job was requested
+    ALTER TABLE jobs ADD COLUMN checks TEXT;    -- JSON list of finding IDs (kind profile)
+    """,
+    # 8 – own views of the current state, weekly reports by e-mail
+    """
+    CREATE TABLE views (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        spec TEXT NOT NULL,             -- JSON: topics, profile, sev, nets, show, order (views.clean checks it on every use)
+        shared INTEGER NOT NULL,        -- 0 only the owner, 1 everyone
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+        updated_by TEXT, updated_at TEXT, deleted_by TEXT, deleted_at TEXT
+    );
+    CREATE TABLE view_start (user TEXT PRIMARY KEY, view_id INTEGER NOT NULL);   -- opens first for this person
+    CREATE TABLE reports (
+        profile_id INTEGER PRIMARY KEY, -- scan profile, 0 = the full scan
+        active INTEGER NOT NULL,
+        day INTEGER NOT NULL, time TEXT NOT NULL,   -- 0 = Monday; HH:MM local time of the scanner
+        recipients TEXT NOT NULL,       -- JSON list of addresses
+        parts TEXT NOT NULL,            -- JSON list, see reports.PARTS
+        attach INTEGER NOT NULL,        -- 1: the full report as attachment
+        updated_by TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE report_log (
+        id INTEGER PRIMARY KEY,
+        profile_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('weekly', 'test')),
+        day TEXT NOT NULL,              -- YYYY-MM-DD it was due (weekly: at most once per profile and day)
+        status TEXT NOT NULL,           -- queued | sent | failed
+        recipients TEXT NOT NULL, file TEXT, error TEXT,
+        tries INTEGER NOT NULL DEFAULT 0, next_try TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT
+    );
+    CREATE UNIQUE INDEX report_log_weekly ON report_log(profile_id, day) WHERE kind='weekly';
+    """,
+    # 9 – every Microsoft sign-in is in the audit log once
+    """
+    CREATE TABLE seen_signins (session TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE INDEX audit_user ON audit(user, ts);
+    """,
 ]
 
 
@@ -145,6 +213,10 @@ def backup(con: sqlite3.Connection, dest: Path) -> Path:
     dest = Path(dest)
     if dest.exists():
         raise SystemExit(f"[-] {dest} exists – not overwritten")
-    con.execute("VACUUM INTO ?", (str(dest),))
+    old = os.umask(0o077)                         # the copy is never readable for others, not even while it is written
+    try:
+        con.execute("VACUUM INTO ?", (str(dest),))
+    finally:
+        os.umask(old)
     os.chmod(dest, 0o600)
     return dest

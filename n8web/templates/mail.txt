@@ -1,0 +1,23 @@
+{% autoescape false %}{% if test %}This is a test e-mail.
+
+{% endif %}n8watch weekly report: {{ d.name }} ({{ d.week }})
+{{ d.n_checks }} checks, {{ d.targets if attach else ('whole scope' if d.targets == 'whole scope' else 'selected targets') }}, last scan {{ d.scan }}
+{% if d.old %}
+NO SCAN IN THE LAST 7 DAYS. The values are from {{ d.scan }}.
+{% endif %}
+
+Open findings:              {{ d.nums.open }}
+To review:                  {{ d.review }}
+New since last week:        {{ d.nums.new if d.nums.new is not none else 'not known' }}
+Fixed since last week:      {{ d.nums.fixed if d.nums.fixed is not none else 'not known' }}
+Affected devices:           {{ d.nums.hosts }}
+{% if d.unchecked %}Not checked:                {{ d.unchecked }} checks had no result
+{% endif %}
+
+{% if link %}Details (after signing in): {{ link }}
+{% endif %}
+{% if attach %}The full report is attached. It names devices and their weak spots - please do not forward it.
+{% else %}This e-mail contains no device names. The details are only in the console.
+{% endif %}
+The report covers only the checks and targets of this profile.
+{% endautoescape %}

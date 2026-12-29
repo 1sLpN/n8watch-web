@@ -21,6 +21,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
+import selection as S
+
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 IP_RE = r"(\d{1,3}(?:\.\d{1,3}){3})"
 
@@ -309,7 +311,9 @@ class Runner:
         """nmap --stats-every: "Stats: 0:12:03 elapsed; 40 hosts completed (230 up), 60 undergoing Service Scan"
         and "Service scan Timing: About 41.30% done; ETC: 17:02 (0:08:11 remaining)".
         """
-        m = re.search(r"(\d+) hosts completed \((\d+) up\)", line)
+        if len(line) > 300 or not ("hosts completed" in line or " Timing: About " in line):
+            return                     # script output of a device, not a status line of nmap
+        m = re.search(r"\b(\d{1,9}) hosts completed \((\d{1,9}) up\)", line)
         if m:
             self._np = {**getattr(self, "_np", {}), "done": m.group(1), "up": m.group(2)}
             mu = re.search(r"\d+ undergoing (.+?)\s*$", line)
@@ -334,7 +338,8 @@ class Runner:
             self.ui.cmd_progress(txt)
 
     def _show(self, cmd: list[str], redact: list[str] | None) -> str:
-        return self.redact(shlex.join(cmd), redact)
+        # each argument on its own: shlex.join rewrites quotes, and the secret would no longer be found
+        return self.redact(shlex.join([self.redact(c, redact) for c in cmd]), redact)
 
     def run(self, name: str, cmd: list[str], timeout: int = 7200, env: dict | None = None,
             redact: list[str] | None = None, cwd: str | Path | None = None, stdin_secret: str | None = None,
@@ -372,8 +377,8 @@ class Runner:
         A hanging host (Samba appliances …) costs at most per_host seconds and blocks nothing else.
         Outputs are joined; hosts that timed out are listed in self.timeouts[name]."""
         from concurrent.futures import ThreadPoolExecutor
-        proto, extra0 = None, None
-        shown = self._show([c.replace("{host}", f"<{len(hosts)} hosts one by one>") for c in cmd], redact)
+        # only a whole argument is the placeholder – never a part of another one (a password may contain anything)
+        shown = self._show([f"<{len(hosts)} hosts one by one>" if c == "{host}" else c for c in cmd], redact)
         t0 = time.time()
         if self.ui:
             self.ui.cmd_start(name, shown)
@@ -383,7 +388,7 @@ class Runner:
         self.add_secret(*(redact or []))
 
         def one(h: str):
-            c, t, extra = self._prepare([x.replace("{host}", h) for x in cmd], per_host, redact)
+            c, t, extra = self._prepare([h if x == "{host}" else x for x in cmd], per_host, redact)
             return h, *self._exec(c, t, extra, None, name=f"{name}@{h}")
 
         outs, slow = [], []
@@ -602,14 +607,46 @@ def _read_limited(path: Path, max_bytes: int) -> bytes:
 # ---------------------------------------------------------------------------
 # nmap
 # ---------------------------------------------------------------------------
+MAX_SCRIPT = 20_000          # characters kept of one script output – a device decides what it answers
+_XML_REF = re.compile(rb"&#(?:x([0-9A-Fa-f]{1,8})|([0-9]{1,10}));")
+
+
+def _xml_clean(raw: bytes) -> bytes:
+    """Bytes and character references that XML 1.0 forbids -> '?', so that one answer does not spoil the file."""
+    def ref(m):
+        n = int(m.group(1), 16) if m.group(1) else int(m.group(2))
+        ok = n in (9, 10, 13) or 0x20 <= n <= 0xD7FF or 0xE000 <= n <= 0xFFFD or 0x10000 <= n <= 0x10FFFF
+        return m.group(0) if ok else b"?"
+    return _XML_REF.sub(ref, re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"?", raw))
+
+
+def _nmap_hosts(raw: bytes, name: str) -> list:
+    """The complete <host> blocks of a file that cannot be read as a whole, one by one; broken ones are reported."""
+    out, bad, n = [], 0, 0
+    for part in raw.split(b"</host>")[:-1]:
+        i = part.rfind(b"<host ")
+        i = part.rfind(b"<host>") if i < 0 else i
+        if i < 0:
+            continue
+        try:
+            el = parse_xml_limited(part[i:] + b"</host>", max_elements=MAX_XML_ELEMENTS - n)
+            n += sum(1 for _ in el.iter())
+            out.append(el)
+        except (ET.ParseError, UntrustedDataError):
+            bad += 1
+    if bad:
+        PARSE_ERRORS.append(f"{name}: {bad} host(s) with unreadable output left out")
+    return out
+
+
 def parse_nmap_xml(path: Path) -> dict:
     """-> {ip: {hostname, status, ports: {"445/tcp": {...}}, hostscripts: {id: out}}}"""
     hosts: dict = {}
     if not path.exists() or path.stat().st_size == 0:
         return hosts
     try:
-        raw = _read_limited(path, MAX_XML)
-        root = parse_xml_limited(raw)
+        raw = _xml_clean(_read_limited(path, MAX_XML))
+        found = parse_xml_limited(raw).findall("host")
     except UntrustedDataError as ex:
         PARSE_ERRORS.append(f"{path.name}: {ex}")
         return hosts
@@ -619,11 +656,13 @@ def parse_nmap_xml(path: Path) -> dict:
         if cut < 0:
             return hosts
         try:
-            root = parse_xml_limited(raw[:cut + 7] + b"</nmaprun>")
-        except (ET.ParseError, UntrustedDataError) as ex:
+            found = parse_xml_limited(raw[:cut + 7] + b"</nmaprun>").findall("host")
+        except UntrustedDataError as ex:
             PARSE_ERRORS.append(f"{path.name}: {ex}")
             return hosts
-    for h in root.findall("host"):
+        except ET.ParseError:
+            found = _nmap_hosts(raw, path.name)
+    for h in found:
         st = h.find("status")
         addr = next((a.get("addr") for a in h.findall("address") if a.get("addrtype") == "ipv4"), None)
         if not addr:
@@ -646,10 +685,10 @@ def parse_nmap_xml(path: Path) -> dict:
                 "service": svc.get("name", "") if svc is not None else "",
                 "product": " ".join(filter(None, [svc.get("product"), svc.get("version")])) if svc is not None else "",
                 "tunnel": svc.get("tunnel", "") if svc is not None else "",
-                "scripts": {s.get("id"): s.get("output", "") for s in p.findall("script")},
+                "scripts": {s.get("id"): s.get("output", "")[:MAX_SCRIPT] for s in p.findall("script")},
             }
         for s in h.findall("hostscript/script"):
-            entry["hostscripts"][s.get("id")] = s.get("output", "")
+            entry["hostscripts"][s.get("id")] = s.get("output", "")[:MAX_SCRIPT]
     return hosts
 
 
@@ -669,17 +708,18 @@ def _ptr_query(ip: str, server: str, timeout: float = 1.0, tries: int = 2, port:
     """One PTR query via UDP straight to server (no extra library). None = no answer, "" = no record.
     Multiple PTR records (DNS rotates their order) are sorted and joined with " / " so the result stays
     the same from run to run."""
-    import random
+    import secrets
     import struct
     qname = ".".join(reversed(ip.split("."))) + ".in-addr.arpa"
     for _ in range(tries):
-        qid = random.randint(0, 0xFFFF)
+        qid = secrets.randbelow(0x10000)
         pkt = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
         pkt += b"".join(bytes([len(x)]) + x.encode() for x in qname.split(".")) + b"\x00" + struct.pack(">HH", 12, 1)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
                 so.settimeout(timeout)
-                so.sendto(pkt, (server, port))
+                so.connect((server, port))          # only answers of this server count
+                so.send(pkt)
                 data = so.recv(1500)
         except OSError:
             continue
@@ -837,6 +877,15 @@ NMAP_TCP_SCRIPTS = ",".join([
     "ssh2-enum-algos", "ssh-auth-methods", "sshv1", "http-title", "http-ntlm-info",
     "ms-sql-ntlm-info", "ssl-cert",     # ssl-cert: device name from the certificate (one handshake per TLS port)
 ])
+# scripts that only serve certain checks – left out when none of them runs (selection.py); the others name the device
+SCRIPT_CHECKS = {"smb2-security-mode": ("001",), "smb-protocols": ("002",), "rdp-enum-encryption": ("003",),
+                 "ftp-anon": ("019",), "ssh2-enum-algos": ("035",), "sshv1": ("035",), "ssh-auth-methods": ("048",),
+                 "dns-recursion": ("040",), "nbstat": ("004",), "ms-sql-info": ("017", "021", "047"), "rpcinfo": ("033",)}
+UDP_PORT_CHECKS = {53: ("040",), 111: ("033",), 137: ("004",), 161: ("023",), 1434: ("017", "021", "047")}
+
+
+def _scripts(cfg: dict, names: str) -> str:
+    return ",".join(s for s in names.split(",") if s not in SCRIPT_CHECKS or S.want(cfg, *SCRIPT_CHECKS[s]))
 
 
 def nmap_tcp(r: Runner, cfg: dict, live: Path, light: bool = False) -> dict:
@@ -860,7 +909,8 @@ def nmap_tcp(r: Runner, cfg: dict, live: Path, light: bool = False) -> dict:
            "-p", ",".join(map(str, ports)), "-iL", str(live), "-oX", str(out)]
     if not light:
         # ssh-auth-methods would otherwise ask as "root" – an own name makes the trace in auth.log unambiguous
-        cmd[1:1] = ["-sV", "--version-light", "--script", NMAP_TCP_SCRIPTS, "--script-args", "ssh.user=n8watch-probe"]
+        cmd[1:1] = ["-sV", "--version-light", "--script", _scripts(cfg, NMAP_TCP_SCRIPTS),
+                    "--script-args", "ssh.user=n8watch-probe"]
     r.run("nmap_tcp", cmd, timeout=budget_seconds(cfg, "tcp"))
     return parse_nmap_xml(out)
 
@@ -881,10 +931,14 @@ def web_versions(r: Runner, hosts: dict) -> dict:
 def nmap_udp(r: Runner, cfg: dict, live: Path) -> dict:
     sc = cfg["scan"]
     out = r.raw / "nmap_udp.xml"
+    ports = [p for p in sc.get("udp_ports", [53, 111, 123, 137, 161, 623, 1434, 1900])
+             if int(p) not in UDP_PORT_CHECKS or S.want(cfg, *UDP_PORT_CHECKS[int(p)])]
+    if not ports:
+        return {}
+    scripts = _scripts(cfg, "dns-recursion,nbstat,ms-sql-info,rpcinfo")
     r.run("nmap_udp", ["nmap", "-sU", "-n", "-Pn", f"-{sc.get('timing', 'T3')}", "--stats-every", "30s",
                        "--max-rate", str(sc.get("max_rate", 300)),
-                       "-p", ",".join(map(str, sc.get("udp_ports", [53, 111, 123, 137, 161, 623, 1434, 1900]))),
-                       "--script", "dns-recursion,nbstat,ms-sql-info,rpcinfo",
+                       "-p", ",".join(map(str, ports)), *(["--script", scripts] if scripts else []),
                        "-iL", str(live), "-oX", str(out), "--open"], timeout=budget_seconds(cfg, "udp"))
     return parse_nmap_xml(out)
 
@@ -941,12 +995,20 @@ def parse_nxc_shares(text: str) -> dict:
     return res
 
 
+def _is_ip(x: str) -> bool:
+    try:
+        ipaddress.ip_address(x)
+        return True
+    except ValueError:
+        return False
+
+
 def parse_nxc_success(text: str, proto: str) -> list[str]:
     """IPs with a '[+]' line (successful authentication)."""
     ips = []
     for line in text.splitlines():
         m = re.match(rf"^{proto}\s+{IP_RE}\s+\d+\s+\S+\s+\[\+\]", line.strip(), re.I)
-        if m and "(Guest)" not in line:
+        if m and "(Guest)" not in line and _is_ip(m.group(1)):
             ips.append(m.group(1))
     return sorted(set(ips), key=lambda x: ipaddress.ip_address(x))
 
@@ -1045,7 +1107,9 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
         txt = r.run("nxc_smb_banner", [nxc, "smb", str(smb_hosts)])
         data["smb"] = parse_nxc_banner(txt, "SMB")
         # --shares would otherwise test write access by creating/deleting a directory -> only with --no-write-check
-        if nxc_supports(nxc, "smb", "--no-write-check"):
+        if not S.want(cfg, "018"):
+            pass
+        elif nxc_supports(nxc, "smb", "--no-write-check"):
             null = r.run_each("nxc_smb_null_shares", [nxc, "smb", "{host}", "-u", "", "-p", "", "--shares",
                                                       "--no-write-check"], hosts, **each)
             guest = r.run_each("nxc_smb_guest_shares", [nxc, "smb", "{host}", "-u", "guest", "-p", "", "--shares",
@@ -1054,18 +1118,18 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
         else:
             data["shares_skipped"] = "NetExec does not know --no-write-check – share check skipped (it would write)"
             r.log("  ! " + data["shares_skipped"])
-    if smb_hosts.stat().st_size:
+    if smb_hosts.stat().st_size and S.want(cfg, "018"):
         # anonymous user list on all SMB hosts (e.g. Samba), not only on DCs
         nu = r.run_each("nxc_smb_null_users", [nxc, "smb", "{host}", "-u", "", "-p", "", "--users"], hosts, **each)
         data["anon_users"] = parse_nxc_users(nu)
-    if dc_hosts.stat().st_size:
+    if dc_hosts.stat().st_size and S.want(cfg, "041", "042"):
         lb = r.run("nxc_ldap_banner", [nxc, "ldap", str(dc_hosts)])
         data["ldap"] = parse_nxc_banner(lb, "LDAP")
-    if user and pw:
+    if user and pw and S.want(cfg, "008", "009", "043", "044"):
         banner = data.get("smb") or {}
         auth_hosts = [h for h in hosts if auth_allowed(h, cfg, banner)]
         skipped = sorted(set(hosts) - set(auth_hosts), key=lambda x: tuple(int(p) for p in x.split(".")) if x.count(".") == 3 else (999,))
-        if skipped:
+        if skipped and S.want(cfg, "009", "043"):
             data["auth_skipped"] = skipped
             r.log(f"  · no logon with the audit account to {len(skipped)} host(s) not in the allowlist ad.auth_scope"
                   f"{'' if cfg['ad'].get('auth_scope') else ' (not set – only the DC gets a logon)'}"
@@ -1074,7 +1138,7 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
         write_private(smb_hosts, "\n".join(auth_hosts) + ("\n" if auth_hosts else ""))
         hosts = auth_hosts
         dc = cfg["ad"].get("dc_ip")
-        if dc:
+        if dc and S.want(cfg, "008"):
             a = r.run("nxc_smb_auth_dc", [nxc, "smb", dc, "-u", user, "-p", pw, "-d", dom], redact=[pw])
             data["ntlm_auth_ok"] = bool(parse_nxc_success(a, "SMB"))
             data["ntlm_auth_raw"] = a[-500:]
@@ -1082,12 +1146,14 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
         if dc and cfg.get("checks", {}).get("ntlm_reflection") and smb_hosts.stat().st_size:
             refl = r.run("nxc_smb_ntlm_reflection", [nxc, "smb", str(smb_hosts), "-u", user, "-p", pw, "-d", dom,
                                                      "-M", "ntlm_reflection"], redact=[pw])
-            if "not found" in refl.lower() or "invalid module" in refl.lower():
+            # only NetExec's own lines tell that the module is missing – lines of a host carry names it chose itself
+            own = "\n".join(x for x in refl.splitlines() if not re.match(rf"\S+\s+{IP_RE}\s", x.strip())).lower()
+            if "not found" in own or "invalid module" in own:
                 data["ntlm_reflection"] = None
             else:
                 data["ntlm_reflection"] = sorted({m.group(1) for m in re.finditer(
                     rf"^NTLM_REF\S*\s+{IP_RE}.*VULNERABLE", refl, re.M | re.I)})
-        if smb_hosts.stat().st_size:
+        if smb_hosts.stat().st_size and S.want(cfg, "009"):
             if nxc_supports(nxc, "smb", "--sessions"):
                 s = r.run_each("nxc_smb_sessions", [nxc, "smb", "{host}", "-u", user, "-p", pw, "-d", dom,
                                                     "--sessions"], hosts, redact=[pw], **each)
@@ -1107,7 +1173,7 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
                 queried.append(set(parse_nxc_success(rs, "SMB")) | set(data["reg_sessions"]))
         if queried:
             data["sessions_checked"] = sorted(set.intersection(*queried))
-        if cfg.get("checks", {}).get("ssh_domain_creds") and ssh_hosts.stat().st_size:
+        if cfg.get("checks", {}).get("ssh_domain_creds") and S.want(cfg, "044") and ssh_hosts.stat().st_size:
             # SSH sends the password itself to the server: only to hosts in an explicit ad.auth_scope
             if not cfg["ad"].get("auth_scope"):
                 data["ssh_domain_skipped"] = "ad.auth_scope not set – the password is not sent to SSH servers"
@@ -1121,6 +1187,33 @@ def nxc_collect(r: Runner, cfg: dict, smb_hosts: Path, dc_hosts: Path, ssh_hosts
                     data["ssh_domain_ok"] = parse_nxc_success(s, "SSH")
     data["timeouts"] = dict(getattr(r, "timeouts", {}))
     return data
+
+
+SESSION_SECONDS = 60         # for one host, however slowly it answers
+
+
+def _each_limited(fn, items: list, workers: int, seconds: float, late) -> list:
+    """fn(item) in parallel with a total time limit per item (a socket timeout only covers a single read). What takes
+    longer is given up – its thread is a daemon and holds up nothing – and late(item) is the result."""
+    out: dict = {}
+    running: dict = {}
+    todo = list(enumerate(items))[::-1]
+
+    def work(i, x, box):
+        box.append(fn(x))
+    while todo or running:
+        while todo and len(running) < max(1, workers):
+            i, x = todo.pop()
+            box: list = []
+            th = threading.Thread(target=work, args=(i, x, box), daemon=True)
+            th.start()
+            running[i] = (th, x, box, time.monotonic() + seconds)
+        next(iter(running.values()))[0].join(0.05)
+        for i, (th, x, box, end) in list(running.items()):
+            if not th.is_alive() or time.monotonic() >= end:
+                out[i] = box[0] if box else late(x)
+                del running[i]
+    return [out[i] for i in sorted(out)]
 
 
 def netsessionenum(r: Runner, hosts: list[str], user: str, pw: str, dom: str, answered: set | None = None) -> dict | None:
@@ -1154,15 +1247,14 @@ def netsessionenum(r: Runner, hosts: list[str], user: str, pw: str, dom: str, an
         except Exception as e:  # noqa: BLE001
             return ip, f"{ip} {type(e).__name__}: {str(e)[:160]}", None
 
-    from concurrent.futures import ThreadPoolExecutor
     res, lines = {}, []
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        for ip, line, ent in ex.map(one, hosts):
-            lines.append(line)
-            if ent is not None:
-                res[ip] = ent
-            if answered is not None and (ent is not None or re.search(r"access_denied", line, re.I)):
-                answered.add(ip)
+    for ip, line, ent in _each_limited(one, hosts, 16, SESSION_SECONDS,
+                                       lambda h: (h, f"{h} no complete answer within {SESSION_SECONDS} s", None)):
+        lines.append(line)
+        if ent is not None:
+            res[ip] = ent
+        if answered is not None and (ent is not None or re.search(r"access_denied", line, re.I)):
+            answered.add(ip)
     write_private((r.raw / "netsessionenum.txt"), "\n".join(lines) + "\n")
     if r.ui:
         r.ui.cmd_end("netsessionenum", time.time() - t0)
@@ -1273,6 +1365,10 @@ LDAP_QUERIES = {
     "gpo_ous": ("(&(objectClass=organizationalUnit)(gPLink=*))", ["gPLink", "gPOptions"]),
     "gpos": ("(objectClass=groupPolicyContainer)", ["displayName", "flags", "cn"]),
 }
+# query -> checks it serves; a query nobody needs is not sent
+QUERY_CHECKS = {"domain": ("012", "051"), "krbtgt": ("011",), "spn": ("013",), "unconstrained": ("014",),
+                "mssql": ("021", "047"), "computers": ("038",), "groups": ("050",), "admins": ("050",),
+                "dcs": ("051",), "gpo_ous": ("051",), "gpos": ("051",)}
 TIER0_RIDS = {512: "Domain Admins", 518: "Schema Admins", 519: "Enterprise Admins", 544: "Administrators"}
 PROTECTED_USERS_RID = 525
 
@@ -1325,7 +1421,7 @@ def tier0_shape(res: dict) -> dict:
     return {"accounts": sorted(out, key=lambda x: x["user"].lower()), "protected_users_found": bool(pu)}
 
 
-_GPLINK = re.compile(r"\[LDAP://cn=(\{[0-9a-f-]{36}\}),[^;\]]*;(\d+)\]", re.I)
+_GPLINK = re.compile(r"\[LDAP://cn=(\{[0-9a-f-]{36}\}),[^;\]]*;(\d{1,10})\]", re.I)
 
 
 def dc_gpo_shape(res: dict) -> dict:
@@ -1434,6 +1530,10 @@ def ldap3_objects(entries) -> list:
     return objs
 
 
+def _short_text(s, limit: int = 120) -> str:
+    return " ".join(str(s or "")[:limit * 10].split())[:limit]
+
+
 def ldap_shape(r: Runner, cfg: dict, creds: dict, res: dict, krbtgt_meta, via: str) -> dict:
     """Query results of either client -> the LDAP part of result.json.
     res: {query name: [{dn, attrs: {name: [text values]}, raw: {name: text}}]}; krbtgt_meta(): text with the
@@ -1453,21 +1553,25 @@ def ldap_shape(r: Runner, cfg: dict, creds: dict, res: dict, krbtgt_meta, via: s
     out["unconstrained"] = [first(o, "sAMAccountName", o["dn"]) for o in res.get("unconstrained", [])]
     out["mssql_spns"] = sorted({s for o in res.get("mssql", []) for s in o["attrs"].get("servicePrincipalName", [])
                                 if s.lower().startswith("mssqlsvc/")})
-    out["computers"] = []
+    if S.want(cfg, "038"):                                   # not asked -> no key: that part of NWATCH-038 stays as it was
+        out["computers"] = []
     for o in res.get("computers", []):
         a, raw = o["attrs"], o.get("raw", {})
         out["computers"].append({
-            "name": (a.get("dNSHostName") or [o["dn"].split(",")[0].replace("CN=", "")])[0],
-            "os": raw.get("operatingSystem") or " ".join(a.get("operatingSystem") or []),
-            "version": raw.get("operatingSystemVersion") or " ".join(a.get("operatingSystemVersion") or []),
+            # a computer may write these attributes of its own account: one line, limited length
+            "name": _short_text((a.get("dNSHostName") or [o["dn"].split(",")[0].replace("CN=", "")])[0], 255),
+            "os": _short_text(raw.get("operatingSystem") or " ".join(a.get("operatingSystem") or [])),
+            "version": _short_text(raw.get("operatingSystemVersion") or " ".join(a.get("operatingSystemVersion") or [])),
             "lastlogon": _filetime((a.get("lastLogonTimestamp") or [""])[0]),
         })
-    if via == "ldap3":
+    if not S.want(cfg, "050", "051"):
+        out["tier0"] = out["ntlmv1"] = {"error": "not part of this scan", "not_checked": True}
+    elif via == "ldap3":
         out["tier0"] = tier0_shape(res)
         out["ntlmv1"] = dc_gpo_shape(res)
     else:   # NetExec splits multi-valued attributes at spaces – group DNs cannot be read reliably
         out["tier0"] = out["ntlmv1"] = {"error": "only with the ldap3 client (ad.ldap_client: ldap3)", "not_checked": True}
-    if not out.get("krbtgt_pwdlastset"):
+    if S.want(cfg, "011") and not out.get("krbtgt_pwdlastset"):
         # pwdLastSet = 0 means "change password at next logon" – the real change date is then in the
         # replication metadata of the attribute unicodePwd (like repadmin /showobjmeta)
         meta = krbtgt_meta() or ""
@@ -1484,12 +1588,12 @@ def ldap_shape(r: Runner, cfg: dict, creds: dict, res: dict, krbtgt_meta, via: s
         kv = re.search(r"msDS-KeyVersionNumber\s+(\d+)", meta)
         if kv:
             out["krbtgt_kvno"] = int(kv.group(1))
-    if not out.get("krbtgt_pwdlastset"):
+    if S.want(cfg, "011") and not out.get("krbtgt_pwdlastset"):
         # SAMR queryuser returns "Password last set Time" reliably
         rpc = krbtgt_rpcclient(r, cfg, creds)
         if rpc:
             out["krbtgt_pwdlastset"], out["krbtgt_via"] = rpc, "rpcclient queryuser"
-    if "maq" not in out or not out.get("krbtgt_pwdlastset"):
+    if (S.want(cfg, "012") and "maq" not in out) or (S.want(cfg, "011") and not out.get("krbtgt_pwdlastset")):
         out["warn"] = "MAQ or krbtgt not readable – check raw/ldap*.txt / raw/nxc_ldap_query_*.txt"
         r.log("  ! " + out["warn"])
     return out
@@ -1505,6 +1609,8 @@ def ldap_collect_nxc(r: Runner, cfg: dict, creds: dict) -> dict | None:
     base = [nxc, "ldap", dc, "-u", user, "-p", pw, "-d", dom]
     res = {}
     for name, (flt, attrs) in LDAP_QUERIES.items():
+        if not S.want(cfg, *QUERY_CHECKS[name]):
+            continue
         txt = r.run(f"nxc_ldap_query_{name}", base + ["--query", flt, " ".join(attrs)], redact=[pw])
         if "[-]" in txt and "Response for object" not in txt:
             err = next((l.strip() for l in txt.splitlines() if "[-]" in l), "nxc ldap failed")
@@ -1703,11 +1809,18 @@ def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
                 + "\n".join(a_.get("msDS-ReplAttributeMetaData") or []))
 
     try:
-        res = {name: search(flt, attrs) for name, (flt, attrs) in LDAP_QUERIES.items()}
+        res = {name: search(flt, attrs) for name, (flt, attrs) in LDAP_QUERIES.items()
+               if S.want(cfg, *QUERY_CHECKS[name])}
         out = ldap_shape(r, cfg, creds, res, krbtgt_meta, via="ldap3")
+    except Exception as e:  # noqa: BLE001 – connection lost or unusable values: the other steps go on
+        r.log(f"  ! LDAP queries not completed ({type(e).__name__}: {str(e)[:160]})")
+        return {"error": f"LDAP queries not completed: {type(e).__name__}: {str(e)[:160]}", "transport": mode}
     finally:
-        conn.unbind()
-    if isinstance(out.get("ntlmv1"), dict) and "error" not in out["ntlmv1"]:
+        try:
+            conn.unbind()
+        except Exception:  # noqa: BLE001 – the connection may be gone already
+            pass
+    if S.want(cfg, "051") and isinstance(out.get("ntlmv1"), dict) and "error" not in out["ntlmv1"]:
         try:
             out["ntlmv1"] = sysvol_lmcompat(r, cfg, creds, out["ntlmv1"])
         except Exception as e:  # noqa: BLE001 – the other LDAP results stay valid
@@ -1784,8 +1897,9 @@ def sql_browser(r: Runner, hosts: list[str], tries: int = 2, timeout: float = 1.
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
                     so.settimeout(timeout)
-                    so.sendto(b"\x03", (ip, 1434))
-                    data, _ = so.recvfrom(65535)
+                    so.connect((ip, 1434))          # only answers of this host count
+                    so.send(b"\x03")
+                    data = so.recv(65535)
                 txt = data[3:].decode("latin-1", "replace")
                 out = []
                 for block in txt.split(";;"):
@@ -1866,7 +1980,7 @@ def mssql_instances(data: dict, cfg: dict) -> dict:
     for host, port in parse_mssql_spns((data.get("ldap") or {}).get("mssql_spns", [])):
         try:
             ips = sorted({ai[4][0] for ai in socket.getaddrinfo(host, None, socket.AF_INET)})
-        except socket.gaierror:
+        except (OSError, ValueError):            # ValueError: a name that cannot be one ("a..b")
             unres.append(f"{host}:{port}")
             continue
         for ip in ips:
@@ -1878,6 +1992,23 @@ def mssql_instances(data: dict, cfg: dict) -> dict:
                for (ip, port), src in sorted(found.items(), key=lambda x: (ipaddress.ip_address(x[0][0]), x[0][1]))]
     return {"targets": targets, "out_of_scope": sorted(set(oos)), "unresolved": sorted(set(unres)),
             "capped": {ip: n for ip, ps in capped.items() if (n := sum((ip, p) not in found for p in ps))}}
+
+
+def mssql_open(r: Runner, inst: dict) -> list[str]:
+    """Which instances accept a TCP connection – for NWATCH-021 when the EPA test (NWATCH-047) does not run: otherwise
+    instances known only from SPNs or on dynamic ports would look closed. No logon, the connection is closed at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(t):
+        try:
+            with socket.create_connection((t["ip"], t["port"]), timeout=3):
+                return f"{t['ip']}:{t['port']}"
+        except OSError:
+            return None
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        res = [x for x in ex.map(one, inst["targets"]) if x]
+    write_private((r.raw / "mssql_open.txt"), "\n".join(res) + "\n")
+    return res
 
 
 def relayinformer_broken(text: str) -> str | None:
@@ -1919,8 +2050,6 @@ def relayinformer_cmd(cfg: dict) -> list[str] | None:
     venv_bin = Path(d) / ".venv" / "bin" / "relayinformer"
     if venv_bin.exists():
         return [str(venv_bin)]
-    if tool_path("uv") and Path(d).exists():
-        return [tool_path("uv"), "run", "--frozen", "--directory", d, "relayinformer"]
     return None
 
 
@@ -1946,7 +2075,7 @@ def mssql_epa(r: Runner, cfg: dict, creds: dict, inst: dict, smb_banner: dict | 
         r.log(f"  ! RelayInformer not run: {why}")
         return {"error": f"RelayInformer not runnable ({why})", **inst}
     dom = cfg["ad"].get("domain", "")
-    results = []
+    results, failed = [], []
     # EPA is checked on every instance in the scan scope by default (never the exclusions);
     # mssql_epa.only_allowlist: true restricts the logons to the authentication allowlist like the SMB checks
     if (cfg.get("mssql_epa") or {}).get("only_allowlist"):
@@ -1984,14 +2113,20 @@ def mssql_epa(r: Runner, cfg: dict, creds: dict, inst: dict, smb_banner: dict | 
                            "--user", ri_user(user, dom, ec.get("user_format", "slash"))],
                     timeout=int(ec.get("timeout", 60)), stdin_secret=pw, env={"COLUMNS": "200"}, ok_rc=(0, 1))
         if re.search(r"EOFError|Aborted", txt or "") and "EPA setting" not in (txt or ""):
-            why = "RelayInformer did not take the password from stdin (version?) – MSSQL EPA check not run"
-            r.log("  ! " + why)
-            return {"error": why, "not_checked": True, **inst}
-        broken = relayinformer_broken(txt)
-        if broken:
-            r.log("  ! " + broken)
-            return {"error": broken, **inst}
+            fail = {"error": "RelayInformer did not take the password from stdin (version?) – MSSQL EPA check not run",
+                    "not_checked": True}
+        else:
+            broken = relayinformer_broken(txt)
+            fail = {"error": broken} if broken else None
+        # the output also holds text of the server: one answer never decides about the others
+        if fail:
+            failed.append(fail)
+            results.append({**t, "encryption": None, "epa": None, "error": fail["error"]})
+            continue
         results.append({**t, **parse_relayinformer(txt)})
+    if failed and len(failed) == len(results):         # not a single usable answer: the tool itself
+        r.log("  ! " + failed[0]["error"])
+        return {**failed[0], **inst}
     return {**inst, "results": results}
 
 

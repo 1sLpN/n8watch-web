@@ -1,8 +1,8 @@
 """Scans on demand: the web app queues a job, the worker (root) runs n8watch and imports the result.
 
 Separation: the web app runs as a normal user and can only write a row into `jobs`. The worker re-validates
-every job against the real n8watch scope before it runs `n8watch.py run --target … --only …` – n8watch itself
-checks the scope a third time. One job at a time (n8watch has its own lock as well).
+every job against the real n8watch scope before it runs `n8watch.py run --target … --only …` (or `--checks …` for a scan
+profile) – n8watch itself checks the scope a third time. One job at a time (n8watch has its own lock as well).
 """
 from __future__ import annotations
 
@@ -17,17 +17,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# finding -> n8watch steps needed to check it again (None/empty: not re-checkable on demand)
-STEPS_FOR = {
-    "001": ["tcp", "smb"], "002": ["tcp", "smb"], "003": ["tcp"], "008": ["smb"], "009": ["tcp", "smb"],
-    "011": ["ldap"], "012": ["ldap"], "013": ["ldap"], "014": ["ldap"], "015": ["tcp"], "016": ["snmp"],
-    "017": ["mssql"], "018": ["tcp", "smb"], "019": ["tcp"], "020": ["tcp"], "021": ["tcp", "mssql"], "022": ["tcp"],
-    "023": ["snmp"], "025": ["tcp"], "026": ["wpad"], "027": ["certipy"], "028": ["tcp"], "029": ["certipy"],
-    "030": ["tcp"], "031": ["tcp"], "032": ["tcp"], "033": ["tcp"], "035": ["tcp"], "038": ["tcp", "smb", "ldap"],
-    "040": ["tcp"], "041": ["ldap"], "042": ["ldap"], "043": ["smb"], "044": ["ldap"], "045": ["tcp"],
-    "046": ["egress"], "047": ["tcp", "mssql"], "048": ["tcp"], "049": ["certipy"],
-    "052": ["tcp"], "053": ["tcp"], "054": ["tcp"],
-}
 ORDER = ["listen", "discovery", "tcp", "udp", "smb", "snmp", "ldap", "certipy", "mssql", "wpad", "egress"]
 ACTIVE = ("queued", "running")
 
@@ -41,10 +30,9 @@ def _now() -> str:
 
 
 def steps_for(fids) -> list[str]:
-    out: set = set()
-    for f in fids:
-        out |= set(STEPS_FOR.get(str(f)[-3:], []))
-    return [s for s in ORDER if s in out]
+    """Scan steps that check these findings again on single hosts."""
+    import selection  # n8watch
+    return selection.steps(fids, hosts=True)
 
 
 def parse_targets(text: str, names: dict | None = None) -> list[str]:
@@ -68,7 +56,7 @@ def parse_targets(text: str, names: dict | None = None) -> list[str]:
 
 
 WEB_CONFIG = "/etc/n8watch-web/web.yaml"
-LIMIT_KEYS = ("scan_steps", "scan_max_addresses", "allow_full_scan", "scan_timeout_min")
+LIMIT_KEYS = ("scan_steps", "scan_max_addresses", "allow_full_scan", "scan_any_time", "scan_timeout_min")
 
 
 def effective_limits(cfg: dict, web_cfg: dict | None) -> dict:
@@ -82,6 +70,8 @@ def effective_limits(cfg: dict, web_cfg: dict | None) -> dict:
         out["scan_max_addresses"] = min(int(cfg.get("scan_max_addresses") or 1024), int(w["scan_max_addresses"]))
     if "allow_full_scan" in w:
         out["allow_full_scan"] = bool(cfg.get("allow_full_scan", True)) and bool(w.get("allow_full_scan"))
+    if "scan_any_time" in w:
+        out["scan_any_time"] = bool(cfg.get("scan_any_time", True)) and bool(w.get("scan_any_time"))
     if isinstance(w.get("scan_timeout_min"), dict):
         mine = dict(cfg.get("scan_timeout_min") or {})
         out["scan_timeout_min"] = {k: min(int(mine.get(k, v)), int(v)) for k, v in w["scan_timeout_min"].items()} | \
@@ -103,17 +93,25 @@ def web_limits(cfg: dict) -> dict | None:
     return {k: d[k] for k in LIMIT_KEYS if isinstance(d, dict) and k in d}
 
 
-def validate(targets: list[str], steps: list[str], scope: dict, cfg: dict, kind: str = "recheck") -> None:
+def validate(targets: list[str], steps: list[str], scope: dict, cfg: dict, kind: str = "recheck", checks=None) -> None:
     allowed = set(cfg.get("scan_steps") or [])
-    if kind == "full":
+    if kind not in ("recheck", "full", "profile"):
+        raise JobError(f"unknown kind of scan: {kind}")
+    if kind == "full" or (kind == "profile" and not targets):
         if not cfg.get("allow_full_scan", True):
-            raise JobError("full scans on demand are disabled")
+            raise JobError("full scans on demand are disabled" if kind == "full" else
+                           "scans of the whole scope on demand are disabled – choose hosts or networks for this profile")
         return
     if not targets:
         raise JobError("no target")
     if not steps:
         raise JobError("no step selected")
     bad = [s for s in steps if s not in allowed]
+    if bad and kind == "profile":
+        import selection  # n8watch
+        need = [f for f in checks or [] if set(selection.NEEDS.get(f, ())) & set(bad)]
+        raise JobError(f"{', '.join(need)}: needs the step {', '.join(bad)}, which is not allowed for single hosts "
+                       "(scan_steps) – leave it out or scan the whole scope")
     if bad:
         raise JobError(f"step not allowed on demand: {', '.join(bad)}")
     inc = [ipaddress.ip_network(n, strict=False) for n in (scope or {}).get("include") or []]
@@ -132,10 +130,12 @@ def validate(targets: list[str], steps: list[str], scope: dict, cfg: dict, kind:
         raise JobError(f"too many addresses ({total}, at most {cfg.get('scan_max_addresses') or 1024})")
 
 
-def queue(con, cfg: dict, user: str, kind: str, targets: list[str], steps: list[str], note: str, scope: dict) -> int:
+def queue(con, cfg: dict, user: str, kind: str, targets: list[str], steps: list[str], note: str, scope: dict,
+          prof: dict | None = None) -> int:
     from . import marks
     steps = [s for s in ORDER if s in set(steps)]
-    validate(targets, steps, scope, cfg, kind)
+    checks = (prof or {}).get("checks")
+    validate(targets, steps, scope, cfg, kind, checks)
     with con:
         active = con.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
         if active >= int(cfg.get("max_queue") or 10):
@@ -144,16 +144,33 @@ def queue(con, cfg: dict, user: str, kind: str, targets: list[str], steps: list[
                              (user, (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"))).fetchone()[0]
         if recent >= int(cfg.get("max_jobs_per_hour") or 20):
             raise JobError(f"too many scan requests ({recent} in the last hour) – try again later")
-        dup = con.execute("SELECT id FROM jobs WHERE status IN ('queued','running') AND kind=? AND targets=? AND steps=?",
-                          (kind, json.dumps(targets), json.dumps(steps))).fetchone()
+        dup = con.execute("SELECT id FROM jobs WHERE status IN ('queued','running') AND kind=? AND targets=? AND steps=?"
+                          " AND profile_id IS ?",
+                          (kind, json.dumps(targets), json.dumps(steps), (prof or {}).get("id"))).fetchone()
         if dup:
             raise JobError(f"the same scan is already queued (job #{dup['id']})")
-        cur = con.execute("INSERT INTO jobs (kind, targets, steps, note, created_by, created_at) VALUES (?,?,?,?,?,?)",
-                          (kind, json.dumps(targets), json.dumps(steps), (note or "")[:300], user, _now()))
+        cur = con.execute("INSERT INTO jobs (kind, targets, steps, note, created_by, created_at, profile_id, label, checks) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)",
+                          (kind, json.dumps(targets), json.dumps(steps), (note or "")[:300], user, _now(),
+                           prof["id"] if prof else None, prof["name"] if prof else None, json.dumps(checks) if prof else None))
         jid = cur.lastrowid
+        if prof:
+            con.execute("UPDATE profiles SET last_queued=? WHERE id=?", (_now(), prof["id"]))
         marks.audit(con, cfg, user, "scan.request", f"job #{jid}",
-                    {"job": jid, "kind": kind, "targets": targets, "steps": steps, "note": note or ""})
+                    {"job": jid, "kind": kind, "targets": targets, "steps": steps, "note": note or "",
+                     **({"profile": prof["name"], "checks": checks} if prof else {})})
     return jid
+
+
+def queue_profile(con, cfg: dict, user: str, prof: dict, note: str, scope: dict) -> int:
+    """Queue a scan profile: its checks that are switched on now; the worker works the steps out again itself."""
+    import selection  # n8watch
+    from . import checksel
+    off = set(selection.MANUAL) | set(checksel.state(con, prof["checks"])["off"])
+    checks = [f for f in prof["checks"] if f not in off]
+    if not checks:
+        raise JobError(f"all checks of “{prof['name']}” are switched off")
+    return queue(con, cfg, user, "profile", prof["targets"], selection.steps(checks, hosts=bool(prof["targets"])), note, scope, prof)
 
 
 def cancel(con, cfg: dict, user: str, jid: int) -> str:
@@ -215,9 +232,13 @@ def command(cfg: dict, job: dict) -> list[str]:
     if cfg.get("n8watch_config"):
         base += ["--config", str(cfg["n8watch_config"])]
     cmd = base + ["run"]
-    if job["kind"] != "full":
+    if job["kind"] == "profile":
+        cmd += ["--checks", *json.loads(job["checks"]), "--label", job["label"]]
+        if json.loads(job["targets"]):
+            cmd += ["--target", *json.loads(job["targets"])]
+    elif job["kind"] != "full":
         cmd += ["--only", *json.loads(job["steps"]), "--target", *json.loads(job["targets"])]
-    if cfg.get("scan_any_time", True):
+    if cfg.get("scan_any_time", True) and job["created_by"] != "schedule":     # scheduled: only inside the scan windows
         cmd.append("--force")
     return cmd
 
@@ -565,15 +586,52 @@ def purge_runtime(cfg: dict, ncfg: dict, log=print) -> list[str]:
     return out
 
 
-def run_job(con, cfg: dict, job, ncfg: dict, log=print, privs=None) -> None:
+def profile_checks(con, cfg: dict, job) -> tuple[list[str], list[str]]:
+    """Worker: the checks of a profile job as far as the catalogue knows them and they are switched on -> (checks, steps)."""
+    import selection  # n8watch
+    from . import checksel, config
+    known = [f["id"] for f in config.catalog(cfg)["findings"]]
+    try:
+        ids = json.loads(job["checks"] or "[]")
+    except ValueError:
+        ids = None
+    if not isinstance(ids, list) or not ids or any(x not in known for x in ids):
+        raise JobError("scan profile with unknown checks")
+    if not isinstance(job["label"], str) or not selection.LABEL.fullmatch(job["label"]):
+        raise JobError("scan profile without a valid name")
+    act = set(checksel.state(con, known)["active"])
+    ids = [x for x in ids if x in act]
+    if not ids:
+        raise JobError("all checks of this profile are switched off")
+    return ids, selection.steps(ids, hosts=bool(json.loads(job["targets"])))
+
+
+def scan_running(ncfg: dict) -> bool:
+    """Does another n8watch scan (timer, command line) hold the run lock? Only read from /proc/locks – taking the lock
+    to test it could make a scan that starts in this moment give up."""
+    try:
+        st = os.stat(Path(ncfg["output_dir"]) / ".lock")
+        want = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+        return any(" FLOCK " in ln and "->" not in ln and want in ln.split() for ln in
+                   Path("/proc/locks").read_text().splitlines())
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def run_job(con, cfg: dict, job, ncfg: dict, log=print, privs=None, idle=None) -> None:
+    """idle: called about every 30 s while the scan runs (weekly reports do not wait for a long scan)."""
     from . import config, importer, marks
     jid = job["id"]
     scope = {k: (ncfg.get("scope") or {}).get(k) or [] for k in ("include", "exclude")} if ncfg else {}
     try:
         with (privs.root() if privs else _null()):
             lim = effective_limits(cfg, web_limits(cfg))
-        validate(json.loads(job["targets"]), json.loads(job["steps"]), scope, lim, job["kind"])
-    except JobError as ex:
+        steps, checks = json.loads(job["steps"]), None
+        if job["kind"] == "profile":            # nothing from the database is trusted: IDs, name, steps from the checks
+            checks, steps = profile_checks(con, cfg, job)
+        validate(json.loads(job["targets"]), steps, scope, lim, job["kind"], checks)
+    except (JobError, ValueError, TypeError, KeyError, AttributeError) as ex:     # a damaged row ends the job, not the worker
+        ex = ex if isinstance(ex, JobError) else JobError(f"job not readable ({type(ex).__name__})")
         with con:
             con.execute("UPDATE jobs SET status='rejected', finished_at=?, error=? WHERE id=?", (_now(), str(ex), jid))
             marks.audit(con, cfg, "worker", "scan.rejected", f"job #{jid}", {"job": jid, "error": str(ex)})
@@ -584,13 +642,15 @@ def run_job(con, cfg: dict, job, ncfg: dict, log=print, privs=None) -> None:
     logdir = Path(cfg["db"]).parent / "jobs"
     logdir.mkdir(mode=0o700, exist_ok=True)
     lp = logdir / f"{jid}.log"
-    cmd = command(cfg, job)
+    cmd = command(lim, job)
     with con:
         con.execute("UPDATE jobs SET status='running', started_at=?, log=? WHERE id=?", (_now(), str(lp), jid))
         marks.audit(con, cfg, "worker", "scan.start", f"job #{jid}", {"job": jid, "cmd": cmd[2:] if len(cmd) > 2 else cmd})
     _fix_owner(cfg)
     log(f"[*] job #{jid}: {' '.join(cmd)}")
-    timeout = 60 * int((lim.get("scan_timeout_min") or {}).get(job["kind"], 90))
+    timeout = 60 * int((lim.get("scan_timeout_min") or {}).get(
+        "full" if job["kind"] == "profile" and not json.loads(job["targets"]) else "recheck" if job["kind"] == "profile"
+        else job["kind"], 90))
     t0 = time.time()
     try:
         fd = os.open(lp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)   # as the database owner
@@ -617,8 +677,12 @@ def run_job(con, cfg: dict, job, ncfg: dict, log=print, privs=None) -> None:
             con.execute("UPDATE jobs SET pid=? WHERE id=?", (p.pid, jid))
         _fix_owner(cfg)
         why, stopped, sdetail = "", True, ""
+        last_idle = time.time()
         while p.poll() is None:
             time.sleep(1)
+            if idle and time.time() - last_idle >= 30:
+                idle()
+                last_idle = time.time()
             c = con.execute("SELECT cancel FROM jobs WHERE id=?", (jid,)).fetchone()
             if c and c["cancel"]:
                 why = "cancelled"
@@ -721,18 +785,34 @@ def _null():
     return nullcontext()
 
 
-def archive(cfg: dict, force: bool = False) -> list[str]:
-    """Write the missing archive files (uses the web app's renderer, so the files look exactly like the console)."""
+def _app(cfg: dict):
+    """The web app's renderer inside the worker, so files and reports look exactly like the console."""
     if "app" not in _APP:
         from .web import create_app
         _APP["app"] = create_app(cfg)
-    return _APP["app"].state.archive_tick(force)
+    return _APP["app"].state
+
+
+def archive(cfg: dict, force: bool = False) -> list[str]:
+    """Write the missing archive files."""
+    return _app(cfg).archive_tick(force)
+
+
+def report_tick(con, cfg: dict, pv=None, log=print, most: int = 20) -> None:
+    """Weekly reports by e-mail: queue what is due, send what is queued. Never stops the scans."""
+    from . import reports
+    try:
+        reports.tick(con, cfg, lambda pid, parts: _app(cfg).report_build(pid, parts), log=log, root=pv.root if pv else None, most=most)
+    except Exception as ex:  # noqa: BLE001
+        log(f"[!] weekly reports: {type(ex).__name__}: {ex}")
 
 
 def worker(cfg: dict, once: bool = False, log=print, unsafe_ok: bool = False, _selftest: bool = False) -> int:
     """Endless loop: heartbeat, auto-import of new runs (e.g. scheduled ones), next queued job."""
-    from . import config, db, importer, privs as PV
+    from . import checksel, config, db, importer, privs as PV
+    from . import marks
     os.umask(0o077)
+    marks.QUEUE_ONLY = True
     if os.geteuid() != 0 and not cfg.get("n8watch_cmd"):
         log("[-] the worker needs root (n8watch scans and the runs folder are root-only): sudo ./n8web.py worker")
         return 2
@@ -784,6 +864,7 @@ def worker(cfg: dict, once: bool = False, log=print, unsafe_ok: bool = False, _s
         for j in con.execute("SELECT id FROM jobs WHERE status='running'").fetchall():
             con.execute("UPDATE jobs SET status='failed', finished_at=?, error='worker restarted' WHERE id=?", (_now(), j["id"]))
     last_import, last_mtime, last_archive, last_sched = 0.0, None, 0.0, 0.0
+    prev_tick, busy = datetime.now(), False       # scan profiles with a schedule
     warned: set = set()                           # skipped run folders already reported in the journal
     log(f"[*] n8watch-web worker – db {cfg['db']}")
     while True:
@@ -833,11 +914,43 @@ def worker(cfg: dict, once: bool = False, log=print, unsafe_ok: bool = False, _s
             except Exception as ex:  # noqa: BLE001 – only a display
                 log(f"[!] schedule state not readable: {ex}")
         _fix_owner(cfg)
+        sel_err = ""
+        try:                                            # before any job: what is switched off must not run in it
+            sel_err = checksel.publish(con, ncfg, [f["id"] for f in config.catalog(cfg)["findings"]], pv.root if pv else None, log)
+            now = datetime.now()
+            if (now - prev_tick).total_seconds() > 300 and not busy:    # machine was asleep: a missed run is not caught up
+                prev_tick = now
+            checksel.tick(con, cfg, {k: (ncfg.get("scope") or {}).get(k) or [] for k in ("include", "exclude")}, prev_tick, now, log)
+            prev_tick = now
+        except Exception as ex:  # noqa: BLE001
+            sel_err = f"{type(ex).__name__}: {ex}"
+            log(f"[!] selection of the checks / scan profiles: {sel_err}")
+        report_tick(con, cfg, pv, log)
         job = con.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        busy = bool(job)
+        if job and not sel_err and ncfg.get("output_dir"):          # changed while reports were sent: publish it first
+            ap = con.execute("SELECT value FROM meta WHERE key='selection_applied'").fetchone()
+            if ap and json.loads(ap["value"]).get("sig") != checksel.signature(con):
+                continue
         if job:
-            run_job(con, cfg, job, ncfg, log, pv)
+            with (pv.root() if pv else _null()):
+                wait = f"selection of the checks not written ({sel_err})" if sel_err else \
+                    "another scan is running" if scan_running(ncfg) else ""
+            with con:
+                con.execute("INSERT OR REPLACE INTO meta VALUES ('worker_wait', ?)", (json.dumps(wait),))
+            if wait:                                    # e.g. a scheduled scan is running: the job waits for it
+                if once:
+                    return 0
+                time.sleep(3)
+                continue
+            def idle(ncfg=ncfg):                        # one e-mail, then look for a cancel again
+                siem_tick(cfg, ncfg, pv, log)
+                report_tick(con, cfg, pv, log, most=1)
+            run_job(con, cfg, job, ncfg, log, pv, idle=idle)
         elif once:
+            siem_tick(cfg, ncfg, pv, log)
             return 0
         if once and not con.execute("SELECT 1 FROM jobs WHERE status='queued'").fetchone():
+            siem_tick(cfg, ncfg, pv, log)
             return 0
         time.sleep(0 if job else 3)

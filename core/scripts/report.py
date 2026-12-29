@@ -16,9 +16,11 @@ from pathlib import Path
 import yaml
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent))
+import checks  # noqa: E402
 import scoring  # noqa: E402
 import changes  # noqa: E402
 import history as hist_mod  # noqa: E402
+import selection  # noqa: E402
 
 INFO_FILE = Path(__file__).resolve().parent.parent / "catalog" / "finding-info.yaml"
 IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
@@ -148,7 +150,7 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
     if fid in ("NWATCH-016", "NWATCH-023"):
         c = (cur.get("snmp") or {}).get(ip or "")
         if c:
-            return f"answers to SNMP community: {c[0] if len(c) == 1 else ', '.join(c)} (v1/v2c confirmed)"
+            return f"answers to SNMP community: {', '.join(checks.snmp_name(x) for x in c)} (v1/v2c confirmed)"
         return "SNMP agent answers nmap's SNMPv3 request – v1/v2c not confirmed, check the device configuration"
     if fid == "NWATCH-017":
         o = (U.get(ip or "", {}).get("hostscripts") or {}).get("ms-sql-info")
@@ -172,7 +174,7 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
         return "rpcbind (portmapper) answers on port 111 " + (entry.split("(")[-1].rstrip(")") if "(" in entry else "")
     if fid in ("NWATCH-025", "NWATCH-030"):
         t = (script(f"{port}/tcp", "http-title") or "").strip() if port else ""     # a title of blanks only is no title
-        return f"page title on port {port}: \"{_snip(html.unescape(t.splitlines()[0]), 120)}\"" if t else ""
+        return f"page title on port {port}: \"{_snip(html.unescape(t.splitlines()[0][:600]), 120)}\"" if t else ""
     if fid == "NWATCH-035":
         return "outdated algorithms offered: " + (entry.split("(", 1)[-1].rstrip(")") if "(" in entry else "")
     if fid == "NWATCH-048":
@@ -211,9 +213,11 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
     return ""
 
 STATUS_LABEL = {"OPEN": "Open", "RESOLVED": "No finding", "REVIEW": "Review", "NOT_CHECKED": "Not checked",
-                "NOT_VALIDATED": "Not validated", "MANUAL": "Manual", "INFO": "Info", "ERROR": "Error", None: "–"}
+                "NOT_VALIDATED": "Not validated", "MANUAL": "Manual", "INFO": "Info", "ERROR": "Error", None: "–",
+                "OFF": "Off", "OFF_OPEN": "Off, was open", "ELSEWHERE": "Open elsewhere"}      # switched-off checks (selection.shown)
 STATUS_VAR = {"OPEN": "--crit", "REVIEW": "--high", "RESOLVED": "--accent", "INFO": "--info", "ERROR": "--err",
-              "MANUAL": "--muted", "NOT_CHECKED": "--muted-2", "NOT_VALIDATED": "--muted-2", None: "--muted-2"}
+              "MANUAL": "--muted", "NOT_CHECKED": "--muted-2", "NOT_VALIDATED": "--muted-2", None: "--muted-2",
+              "OFF": "--muted-2", "OFF_OPEN": "--med", "ELSEWHERE": "--med"}
 
 
 SEV_LABEL = {"critical": ("Critical", "CRIT", "--crit"), "high": ("High", "HIGH", "--high"), "medium": ("Medium", "MED", "--med"),
@@ -236,7 +240,36 @@ def gauge(v: int) -> str:
             '<text x="24" y="175">0</text><text x="141" y="18">50</text><text x="252" y="175">100</text></svg>')
 
 
-def risk_section(sc: dict, psc: dict | None, titles: dict) -> str:
+def checks_box(sm: dict, fmap: dict, titles: dict, turned: tuple[list, list]) -> str:
+    """Next to the score, always: how many checks are active, what is switched off (reason, who, when) and what was open."""
+    offs = [fmap[x] for x in sm["off"] if x in fmap]
+    was = [f for f in offs if selection.shown(f) == "OFF_OPEN"]
+    li = "".join(
+        f'<li><span class="id">{e(f["id"])}</span> {e(titles.get(f["id"], ""))}{" <b>· was open</b>" if f in was else ""}'
+        f'<div class="mut">{e(_off_text(f))}</div></li>' for f in offs)
+    out = (f'<div class="rl-chk"><b>{sm["active"]} of {sm["total"]} checks active</b>'
+           + (f'<span class="mut"> · {sm["manual"]} by hand only</span>' if sm["manual"] else "")
+           + (f'<details><summary>{len(offs)} switched off</summary><ul>{li}</ul></details>' if offs else "") + '</div>')
+    if was:
+        n = len(was)
+        out += (f'<div class="rl-warn">{n} open finding{"s belong" if n != 1 else " belongs"} to {"" if n != 1 else "a "}switched-off '
+                f'check{"s" if n != 1 else ""} and {"are" if n != 1 else "is"} not counted. Not counted does not mean fixed.</div>')
+    less, more = turned
+    if less or more:
+        out += ('<div class="mut" style="font-size:12.5px">The selection of the checks changed since the previous run ('
+                + ", ".join([f"−{x[-3:]}" for x in less] + [f"+{x[-3:]}" for x in more])
+                + '). ' + ("The comparison leaves out what is switched off now. " if less else "")
+                + ("Newly switched on checks can raise the score." if more else "") + '</div>')
+    return out
+
+
+def _off_text(f: dict) -> str:
+    o = f.get("off") or {}
+    who = " · ".join(x for x in (o.get("by"), str(o.get("at") or "")[:10]) if x)
+    return (o.get("reason") or "disabled in the configuration") + (f" ({who})" if who else "")
+
+
+def risk_section(sc: dict, psc: dict | None, box: str = "") -> str:
     v, b = sc["overall"], sc["band"]
     cov = sc["coverage"]
     cp = round(cov["checked"] / max(cov["total"], 1) * 100)
@@ -254,9 +287,13 @@ def risk_section(sc: dict, psc: dict | None, titles: dict) -> str:
          f'<span>/ 100</span></div><div class="rl-tags"><span class="rl-b" style="--sev:var({BAND_VAR.get(b, "--ink")})">Risk {e(b)}'
          f'{" · coverage incomplete" if sc["incomplete"] else ""}</span>{delta}</div><p>{e(agg)}</p>'
          f'<div class="rl-cov"><i><b style="width:{cp}%"></b></i><span>Coverage {cov["checked"]} / {cov["total"]} ({cp} %)</span></div>'
-         f'{warn}</div></div>'
+         f'{warn}{box}</div></div>'
          f'</div>']
-    H.append('<div class="rl-groups">')
+    return "".join(H)
+
+
+def risk_groups(sc: dict, psc: dict | None, titles: dict) -> str:
+    H = ['<div class="rl-groups">']
     pg = {g["key"]: g for g in (psc or {}).get("groups", [])}
     for g in sc["groups"]:
         val = g["score"]
@@ -487,6 +524,7 @@ td.meth{color:var(--muted);font-size:12px;max-width:380px}
 .rl-cov i,.rl-bar{flex:none;display:block;height:6px;border-radius:3px;background:var(--panel-2);overflow:hidden}
 .rl-cov i{flex:1 1 auto}.rl-cov b{display:block;height:100%;background:var(--accent)}.rl-bar b{display:block;height:100%;background:var(--sev)}
 .rl-warn{font-size:12.5px;color:var(--high)}
+.rl-chk{font-size:13px}.rl-chk summary{cursor:pointer;color:var(--muted);font-size:12.5px}.rl-chk ul{margin:6px 0 0;padding:0;list-style:none;display:grid;gap:6px;max-height:260px;overflow:auto;font-size:12.5px}
 .rl-how summary{cursor:pointer;font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 .rl-how[open] summary{margin-bottom:12px}
 .rl-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin-bottom:12px;font-size:12.5px}
@@ -503,6 +541,8 @@ td.meth{color:var(--muted);font-size:12px;max-width:380px}
 @media print{.rl-how{display:block}}
 .su{font-family:var(--mono);font-size:11.5px;color:var(--ink);background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:3px 8px;display:inline-block;margin:0 4px 4px 0}
 main.wide{max-width:1720px}
+@media(min-width:901px){.kpis.k7{grid-template-columns:repeat(7,1fr)}}
+.vnote{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;font-size:13px;line-height:1.5}.vnote .vout{color:var(--med)}.vnote a{color:var(--accent)}.vnote .mut{font-size:12px}
 .cols{display:grid;grid-template-columns:300px minmax(0,1fr);gap:22px;align-items:start}
 .cols aside{position:sticky;top:76px;display:grid;gap:12px;max-height:calc(100vh - 90px);overflow:auto}
 .cols aside .kpis{grid-template-columns:1fr 1fr;margin-top:0}
@@ -611,7 +651,8 @@ JS = r"""
 (function(){
  const P = JSON.parse(document.getElementById('fdata').textContent);
  const SV={OPEN:['Open','--crit'],REVIEW:['Review','--high'],RESOLVED:['No finding','--accent'],INFO:['Info','--info'],ERROR:['Error','--err'],
-   MANUAL:['Manual','--muted'],NOT_CHECKED:['Not checked','--muted-2'],NOT_VALIDATED:['Not validated','--muted-2']};
+   MANUAL:['Manual','--muted'],NOT_CHECKED:['Not checked','--muted-2'],NOT_VALIDATED:['Not validated','--muted-2'],
+   OFF:['Off','--muted-2'],OFF_OPEN:['Off, was open','--med'],ELSEWHERE:['Open elsewhere','--med']};
  const sv=s=>SV[s]||['–','--muted-2'];
  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const $=id=>document.getElementById(id);
@@ -619,7 +660,7 @@ JS = r"""
  let cur='all', q='', cat='', grp='', sel=null, tab='f';
  function ok(el){ const s=el.dataset.s;
    const okS = cur==='all' || (cur==='CHG'?el.dataset.c==='1' : cur==='REG'?el.dataset.r==='1'
-     : cur==='NC'?['NOT_CHECKED','MANUAL','ERROR','None'].includes(s) : s===cur);
+     : cur==='NC'?['NOT_CHECKED','MANUAL','ERROR','None','OFF','OFF_OPEN'].includes(s) : cur==='OFF'?s.startsWith('OFF') : s===cur);
    const okC = (!cat || el.dataset.cat===cat) && (!grp || el.dataset.grp===grp);
    const r = document.getElementById('f-'+el.dataset.id);
    const okQ = !q || (r && r.dataset.q.includes(q));
@@ -630,7 +671,7 @@ JS = r"""
    $('ftCount').textContent=n+' / '+rows.length; }
  document.querySelectorAll('#fbar .chip').forEach(b=>b.onclick=()=>{ document.querySelectorAll('#fbar .chip').forEach(x=>x.classList.remove('on')); b.classList.add('on'); cur=b.dataset.f; apply(); });
  // ---- sorting: click a column header (up/down, third click = catalogue order) ----
- const RANK={OPEN:0,REVIEW:1,ERROR:2,NOT_VALIDATED:3,MANUAL:4,NOT_CHECKED:5,INFO:6,RESOLVED:7};
+ const RANK={OPEN:0,REVIEW:1,ERROR:2,NOT_VALIDATED:3,MANUAL:4,NOT_CHECKED:5,OFF:5,OFF_OPEN:5,INFO:6,RESOLVED:7,ELSEWHERE:4};
  const tb=document.querySelector('#ft tbody'); let sk=null, sd=1;
  const key=(r,i)=>{const v=r.dataset.k.split('|')[i];
    return i===1?v : (i===2||i===3)?(v in RANK?RANK[v]:9) : Number(v);};
@@ -685,7 +726,7 @@ JS = r"""
        <h4>${esc(m.title||mid)}</h4>
        ${m.where?`<div class="os">${esc(m.where)}</div>`:''}
        ${warn}
-       <div><div class="fl">Fixes (${fs.length}) – ${open.length} open${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR'].includes(x.s)).length?` · ${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR'].includes(x.s)).length} not checked automatically`:''}</div><div class="mf">${fs.map(([id,x])=>{const [t,v]=sv(x.s); return `<a href="#f-${esc(id)}" data-jump="${esc(id)}" class="mfi${id===sel?' cur':''}" style="--sev:var(${v})"><span class="mfid">${esc(id.replace('NWATCH-',''))}</span>${esc(x.t)}<span class="mfs">${t}${x.na?' · '+x.na:''}</span></a>`;}).join('')}</div></div>
+       <div><div class="fl">Fixes (${fs.length}) – ${open.length} open${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length?` · ${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length} not checked automatically`:''}</div><div class="mf">${fs.map(([id,x])=>{const [t,v]=sv(x.s); return `<a href="#f-${esc(id)}" data-jump="${esc(id)}" class="mfi${id===sel?' cur':''}" style="--sev:var(${v})"><span class="mfid">${esc(id.replace('NWATCH-',''))}</span>${esc(x.t)}<span class="mfs">${t}${x.na?' · '+x.na:''}</span></a>`;}).join('')}</div></div>
        <div><div class="fl">Progress according to the scan</div><div class="fv">${prog}</div></div>
        ${(st.status||st.owner||st.due||st.ticket||st.note)?`<div><div class="fl">Planning</div><div class="fv mplan">${st.owner?`<span>Owner: ${esc(st.owner)}</span>`:''}${st.due?`<span>${st.status==='accepted'?'Accepted until':'Target'}: ${dfmt(st.due)}</span>`:''}${st.date?`<span>Updated: ${dfmt(st.date)}</span>`:''}${st.ticket?(/^https?:\/\//i.test(st.ticket)?`<span><a href="${esc(st.ticket)}" target="_blank" rel="noopener noreferrer">Ticket ↗</a></span>`:`<span>Ticket: ${esc(st.ticket)}</span>`):''}${st.note?`<div style="margin-top:4px">${esc(st.note)}</div>`:''}</div></div>`
          :`<div><div class="fl">Planning</div><div class="fv" style="color:var(--muted)">No entry yet – maintain it in /etc/n8watch/mitigations.yaml under ${esc(mid)}.</div></div>`}
@@ -859,17 +900,86 @@ def tile_note(notes: list[str]) -> str:
     return " · ".join(tags)
 
 
+VIEW_BLOCKS = (("groups", "Groups with top drivers"), ("nums", "Key numbers"), ("over", "Overview (tiles)"), ("finds", "Findings (table)"),
+               ("mssql", "MSSQL instances · EPA"), ("runs", "History and runs"), ("hosts", "Host inventory"))
+
+
+def in_nets(ip: str | None, nets: list) -> bool:
+    """Is the address in one of the networks? No networks = no limit; an entry without an address (domain-wide) always counts."""
+    if not nets or not ip:
+        return True
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return any(a in n for n in nets)
+
+
+def _entry_in(x: str, nets: list) -> bool:
+    m = None if x.startswith("AD: ") else IP_RE.search(x)      # text from AD is no address
+    return in_nets(m.group(0) if m else None, nets)
+
+
+def view_rows(rows: list[dict], ids, nets: list) -> list[dict]:
+    """Only what a view shows. A finding that is open in other networks only becomes "Open elsewhere", never "No finding"."""
+    out = []
+    for r in rows:
+        if r["id"] not in ids:
+            continue
+        f = r["f"]
+        if nets and f.get("affected"):
+            aff = [x for x in f["affected"] if _entry_in(x, nets)]
+            r = {**r, "all": len(f["affected"]), "new": [x for x in r["new"] if _entry_in(x, nets)],
+                 "gone": [x for x in r["gone"] if _entry_in(x, nets)]}
+            r["f"] = {**f, "affected": aff}
+            if not aff and f["status"] in ("OPEN", "REVIEW"):
+                r["f"]["status"] = r["s"] = "ELSEWHERE"
+            r["changed"] = r["changed"] and (bool(r["new"] or r["gone"]) or bool(aff))
+        elif nets and r["gone"]:
+            r = {**r, "gone": [x for x in r["gone"] if _entry_in(x, nets)]}
+        out.append(r)
+    return out
+
+
+def view_note(view: dict, rows_all: list[dict], rows: list[dict]) -> str:
+    """On the exposure card of every view: the score is the one of the whole network, and how much the view leaves out."""
+    n = lambda rs, st: sum(1 for r in rs if r["f"]["status"] == st)  # noqa: E731
+    total, seen = n(rows_all, "OPEN"), n(rows, "OPEN")
+    out, rev = total - seen, n(rows_all, "REVIEW") - n(rows, "REVIEW")
+    left = ([f'{out} more {"are" if out != 1 else "is"} open'] if out else []) + ([f'{rev} to review'] if rev else [])
+    return (f'<div class="vnote"><b>This view shows {seen} of {total} open findings.</b> '
+            + (f'<span class="vout">{" and ".join(left)} outside this view.</span> ' if left else "")
+            + (f'<a href="{e(view["all_url"])}">Show everything</a>' if view.get("all_url") else "")
+            + f'<div class="mut">View "{e(view["name"])}", not the complete report. The score is for the whole network, in every view.</div></div>')
+
+
 def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: dict,
            trend: list | None = None, title: str = "Report", history: list | None = None,
            live: dict | None = None) -> str:
     """live (optional, e.g. from a web console): the report shows a merged current state instead of one run.
-    {"as_of", "base", "rechecks": [str], "prev_label", "rc": {fid: [str]}, "links": [(label, href)]}"""
+    {"as_of", "base", "rechecks": [str], "prev_label", "rc": {fid: [str]}, "links": [(label, href)],
+    "nav": str (menu of the console as HTML, instead of links),
+    "version": str (shown in the footer),
+    "view": {"name", "scope" (text), "ids": finding IDs, "nets": [ip_network], "blocks": [keys of VIEW_BLOCKS], "all_url"} – a
+    filtered and rearranged page; score, coverage and the box about switched-off checks stay those of the whole network}"""
     live = live or {}
     rc = live.get("rc") or {}
     info = _load_info()
+    order = [b["id"] for b in catalog.get("findings", [])]
+    turned = (sorted(selection.off_ids(cur) - selection.off_ids(prev)), sorted(selection.off_ids(prev) - selection.off_ids(cur))) \
+        if prev and prev.get("findings") else ([], [])
+    if turned[0]:
+        prev = selection.same_checks(prev, cur)
+    cur = {**cur, "findings": [dict(f) for f in cur.get("findings", [])]}
+    for f in cur["findings"]:                                   # last result before the check was switched off
+        if f.get("off") and not f.get("was"):
+            for r in [prev, *reversed(history or [])]:
+                x = next((y for y in (r or {}).get("findings", []) if y["id"] == f["id"]), {})
+                if x.get("was") or x.get("status") in ("OPEN", "REVIEW", "RESOLVED", "INFO"):
+                    f["was"] = x.get("was") or {"status": x["status"], "n": len(x.get("affected") or [])}
+                    break
     fmap = {f["id"]: f for f in cur.get("findings", [])}
     pmap = {f["id"]: f for f in (prev or {}).get("findings", [])}
-    order = [b["id"] for b in catalog.get("findings", [])]
     titles = {b["id"]: b["title"] for b in catalog.get("findings", [])}
     order += [fid for fid in fmap if fid not in order]
 
@@ -899,8 +1009,17 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             fixed_aff.append((fid, gn))
         t = titles.get(fid, fid)
         cat, ttl = (t.split(" – ", 1) if " – " in t else ("", t))
-        rows.append(dict(n=n, id=fid, cat=cat, title=ttl, base=b, prev=p["status"] if p else None, f=f, new=nw, gone=gn,
+        rows.append(dict(n=n, id=fid, cat=cat, title=ttl, base=b, prev=selection.shown(p), f=f, s=selection.shown(f), new=nw, gone=gn,
                          changed=bool(nw or gn or (p and same_check and p["status"] != f["status"]) or fid in regress or fid in improved)))
+
+    view = live.get("view")
+    nets, rows_all = (view.get("nets") or []) if view else [], rows
+    if view:
+        rows = view_rows(rows, view["ids"], nets)
+        regress = [r["id"] for r in rows if r["id"] in regress]
+        cnt = {}
+        for r in rows:
+            cnt[r["f"]["status"]] = cnt.get(r["f"]["status"], 0) + 1
 
     hp_cur, hp_prev = _host_ports(cur), _host_ports(prev)
     seen = set()
@@ -914,7 +1033,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             port_new += [f"{ip} {p}" for p in sorted(hp_cur[ip] - hp_prev[ip])]
             port_gone += [f"{ip} {p}" for p in sorted(hp_prev[ip] - hp_cur[ip])]
     disc_only = _ipsort(seen - set(hp_cur))
-    tmap = {r["id"]: r["cat"] + (" – " if r["cat"] else "") + r["title"] for r in rows}
+    tmap = {r["id"]: r["cat"] + (" – " if r["cat"] else "") + r["title"] for r in rows_all}
     sc = scoring.score(cur.get("findings", []), catalog, cfg)
     psc = scoring.score(prev.get("findings", []), catalog, cfg) if prev and prev.get("findings") else None
     gname = {g["key"]: g["name"] for g in sc["groups"]}
@@ -933,46 +1052,54 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
       + f'<nav class="nav"><a href="#risk">Exposure</a><a href="#raster">Grid</a>'
       f'<a href="#findings">Findings</a><a href="#runs">Runs</a><a href="#hosts">Hosts</a></nav>'
       + ('<span class="navsep"></span><nav class="nav">' + "".join(f'<a href="{e(h)}">{e(lb)}</a>' for lb, h in live.get("links", []))
-         + '</nav>' if live.get("links") else "")
+         + '</nav>' if live.get("links") else "") + (live.get("nav") or "")
       + f'<div class="spacer"></div>{pill}<button class="btn ibtn" id="themeBtn" title="Switch to light mode" aria-label="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button><button class="btn" id="printBtn">Print</button></div>'
       f'<main>')
 
     # ---- head --------------------------------------------------------------
     meta = [("Run", _fmt_ts(cur.get("started"))), ("Compared with", _fmt_ts(prev.get("started")) if prev else "no previous run"),
-            ("Scanner", cur.get("scanner", "–")), ("Audit account", "yes" if cur.get("have_creds") else "no")]
+            ("Scanner", cur.get("scanner", "–")), ("Audit account", "yes" if cur.get("have_creds") else "not needed" if cur.get("no_logon") else "no")]
     if live.get("as_of"):
         meta = [("State as of", _fmt_ts(live.get("as_of"))), ("Base run", _fmt_ts(live.get("base")) + " (full)"),
                 ("Re-checks since", ", ".join(live.get("rechecks") or []) or "none")] + meta[2:]
-    a(f'<section class="hero"><div class="eyebrow">{e(title)}</div><div class="domain">{e(cur.get("project", ""))}</div>'
+    if view:
+        meta.append(("View shows", view["scope"]))
+    a(f'<section class="hero"><div class="eyebrow">{e(title)}</div><div class="domain">{e(view["name"] if view else cur.get("project", ""))}</div>'
       f'<div class="meta-row">' + "".join(f'<div><span class="k">{e(k)}</span>{e(v)}</div>' for k, v in meta) + '</div></section>')
+    sm = selection.summary(cur, order)
+    if sm["only"] is not None:
+        a(f'<p class="mut">Scan profile{" <b>" + e(sm["name"]) + "</b>" if sm["name"] else ""}: only {len(sm["only"])} checks were part of this '
+          'scan. The others are listed as not checked and keep their last state in the current state.</p>')
     if cur.get("error"):
         a(f'<div class="alert">Run failed: {e(cur["error"])}</div>')
 
     # ---- key figures -------------------------------------------------------------
     K = []
     nc = cnt.get("NOT_CHECKED", 0) + cnt.get("MANUAL", 0) + cnt.get("ERROR", 0)
-    K.append('<div class="kpis">')
+    K.append(f'<div class="kpis{" k7" if cnt.get("ELSEWHERE") else ""}">')
     for val, lab, col in ((cnt.get("OPEN", 0), "Open", "--crit"), (cnt.get("REVIEW", 0), "Review", "--high"),
                           (cnt.get("RESOLVED", 0), "No finding", "--accent"), (nc, "Not checked / manual", "--muted"),
-                          (len(cur.get("live", [])), "Active hosts", "--ink"),
-                          (len(regress), "Open again vs. previous run", "--crit" if regress else "--ink")):
+                          (sum(in_nets(x, nets) for x in cur.get("live", [])), "Active hosts", "--ink"),
+                          (len(regress), "Open again vs. previous run", "--crit" if regress else "--ink"),
+                          *([(cnt["ELSEWHERE"], "Open in other networks", "--med")] if cnt.get("ELSEWHERE") else [])):
         K.append(f'<div class="kpi"><div class="v" style="color:var({col})">{val}</div><div class="l">{e(lab)}</div></div>')
     K.append('</div>')
     tot = max(len(rows), 1)
     K.append('<div class="surface">' + "".join(
         f'<i style="width:{cnt.get(s, 0) / tot * 100:.2f}%;background:var({STATUS_VAR[s]})" title="{STATUS_LABEL[s]}: {cnt.get(s, 0)}"></i>'
-        for s in ("OPEN", "REVIEW", "INFO", "RESOLVED", "MANUAL", "NOT_CHECKED", "ERROR")) + '</div>')
+        for s in ("OPEN", "REVIEW", "INFO", "RESOLVED", *(["ELSEWHERE"] if view else []), "MANUAL", "NOT_CHECKED", "ERROR")) + '</div>')
 
     # ---- filter (applies to grid and table) --------------------------------------
     FB = ['<div class="filters sticky" id="fbar"><div class="fchips">']
     for k, lbl, col in (("all", "All", None), ("OPEN", "Open", "--crit"), ("REVIEW", "Review", "--high"),
-                        ("RESOLVED", "No finding", "--accent"), ("INFO", "Info", "--info"),
-                        ("NC", "Not checked / manual", "--muted-2"), ("CHG", "Changes only", "--med"),
+                        ("RESOLVED", "No finding", "--accent"), ("INFO", "Info", "--info"), ("ELSEWHERE", "Open elsewhere", "--med"),
+                        ("NC", "Not checked / manual", "--muted-2"), ("OFF", "Switched off", "--muted-2"), ("CHG", "Changes only", "--med"),
                         ("REG", "Open again", "--crit")):
         dot = f'<span class="c" style="background:var({col})"></span>' if col else ""
         n = len(rows) if k == "all" else sum(
             1 for r in rows if (r["changed"] if k == "CHG" else r["id"] in regress if k == "REG" else
-                                r["f"]["status"] in ("NOT_CHECKED", "MANUAL", "ERROR", None) if k == "NC" else r["f"]["status"] == k))
+                                r["f"]["status"] in ("NOT_CHECKED", "MANUAL", "ERROR", None) if k == "NC" else
+                                bool(r["f"].get("off")) if k == "OFF" else r["f"]["status"] == k))
         if not n and k not in ("all", "OPEN"):
             continue
         FB.append(f'<button class="chip {"on" if k == "all" else ""}" data-f="{k}">{dot}{lbl}<span class="n">{n}</span></button>')
@@ -986,8 +1113,10 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     T = ['<h2 id="raster">Overview</h2>'] + FB + ['<div id="tiles">']
     tile_html: dict = {}
     for r in rows:
-        s = r["f"]["status"]
+        s = r["s"]
         extra = f' · +{len(r["new"])}' if r["new"] else (f' · {len(r["f"]["affected"])}' if r["f"]["affected"] else "")
+        if r["f"]["affected"] and r.get("all", 0) > len(r["f"]["affected"]):
+            extra += f' (of {r["all"]})'
         tile_html.setdefault((sc["findings"].get(r["id"]) or {}).get("group", ""), []).append(f'<a class="tile {"reg" if r["id"] in regress else ""}" href="#f-{e(r["id"])}" data-id="{e(r["id"])}" '
                  f'data-s="{e(str(s))}" data-c="{int(r["changed"])}" data-r="{int(r["id"] in regress)}" data-cat="{e(r["cat"])}" '
                  f'data-grp="{e((sc["findings"].get(r["id"]) or {}).get("group", ""))}" '
@@ -1052,7 +1181,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             meth += "".join(f'<div class="rc">↻ {e(x)}</div>' for x in rc[r["id"]])
         devs = []
         for x in f["affected"]:
-            ips = IP_RE.findall(x)
+            ips = [] if x.startswith("AD: ") else IP_RE.findall(x)
             ip = ips[0] if ips else None
             devs.append({"e": x, "ip": ip, "w": _why(r["id"], x, ip, cur), "n": x in ns})
             if ip and ip not in payload["h"]:
@@ -1062,7 +1191,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
                                     "ports": sorted((p for p in hh.get("ports", {}) if p not in ghost_all),
                                                     key=lambda p: (p.split("/")[1], int(p.split("/")[0])))}
         inf = info.get(r["id"]) or {}
-        payload["f"][r["id"]] = {"n": r["n"], "cat": r["cat"], "t": r["title"], "s": f["status"], "p": r["prev"],
+        payload["f"][r["id"]] = {"n": r["n"], "cat": r["cat"], "t": r["title"], "s": r["s"], "p": r["prev"],
                                  "reg": r["id"] in regress, "imp": r["id"] in improved, "m": f.get("method", ""),
                                  "no": f.get("note", ""), "d": devs, "g": r["gone"], "mi": f2m.get(r["id"], []),
                                  "na": len(f["affected"]), "pa": (len(f["affected"]) - len(r["new"]) + len(r["gone"])) if prev else None,
@@ -1074,22 +1203,26 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         payload["f"][r["id"]]["sc"] = {k: scf.get(k) for k in ("severity", "points", "calc", "checked")} | {"g": gname.get(scf.get("group"), "")}
         search = " ".join([r["id"], r["cat"], r["title"], *f["affected"],
                            *[payload["h"].get(dv["ip"] or "", {}).get("name", "") for dv in devs]]).lower()
-        FT.append(f'<tr id="f-{e(r["id"])}" data-id="{e(r["id"])}" data-s="{e(str(f["status"]))}" data-c="{int(r["changed"])}" '
+        FT.append(f'<tr id="f-{e(r["id"])}" data-id="{e(r["id"])}" data-s="{e(str(r["s"]))}" data-c="{int(r["changed"])}" '
                   f'data-r="{int(r["id"] in regress)}" data-cat="{e(r["cat"])}" data-q="{e(search)}" '
-                  f'data-k="{r["n"]}|{e((r["cat"] + " " + r["title"]).lower())}|{e(str(r["prev"]))}|{e(str(f["status"]))}|'
+                  f'data-k="{r["n"]}|{e((r["cat"] + " " + r["title"]).lower())}|{e(str(r["prev"]))}|{e(str(r["s"]))}|'
                   f'{len(r["new"]) - len(r["gone"])}|{len(f["affected"])}|{SEV_RANK.get(scf.get("severity"), 9)}|{scf.get("points", -1) if scf.get("checked") else -1}" '
                   f'data-grp="{e(scf.get("group", ""))}" '
                   f'class="{"reg" if r["id"] in regress else ""}"><td class="id">{r["n"]}</td><td class="id">{e(r["id"])}</td>'
                   f'<td class="ttl"><span class="cat">{e(r["cat"])}</span>{e(r["title"])}</td>'
-                  f'<td>{badge(r["prev"])}</td><td>{badge(f["status"])}</td><td class="delta">{" ".join(d) or "–"}</td>'
+                  f'<td>{badge(r["prev"])}</td><td>{badge(r["s"])}</td><td class="delta">{" ".join(d) or "–"}</td>'
                   f'<td>{aff}</td><td>{sev_td}</td><td class="id" style="color:var(--ink)" title="{e(scf.get("calc", ""))}">{pts_td}</td>'
                   f'<td class="meth">{meth}</td></tr>')
     FT.append('</tbody></table></div>')
 
     # ---- inventory, MSSQL, history, runs, hosts -------------------------------------------
     R = []
+    cut = {"mssql": 0}
 
     m = cur.get("mssql_epa") or {}
+    if m and nets:
+        m = {**m, "results": [x for x in m.get("results") or [] if in_nets(x.get("ip"), nets)], "out_of_scope": [],
+             "error": m.get("error") or "no instance in the networks of this view"}
     if m:
         R.append('<h2 id="mssql">MSSQL instances · EPA</h2>')
         if m.get("results"):
@@ -1108,6 +1241,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             R.append('<div class="card" style="margin-top:10px"><div class="lab n">SPN targets outside scope – not tested</div>'
                      + "".join(f'<span class="su">{e(o)}</span>' for o in m["out_of_scope"]) + '</div>')
 
+    cut["runs"] = len(R)
     R.append('<h2 id="runs">History and runs</h2><div class="grid2">')
     if trend:
         R.append('<div class="tw"><table><thead><tr><th>Run "full"</th><th>Hosts</th><th>Open</th><th>Review</th>'
@@ -1148,12 +1282,14 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     R.append('</tbody></table></div></div>')
 
     smb = ((cur.get("nxc") or {}).get("smb")) or {}
+    cut["hosts"] = len(R)
     hosts_all = cur.get("hosts", {})
     pcount: dict = {}
     ncount: dict = {}
     ocount: dict = {}
     rows_meta = []
     ghost = phantom_ports(hosts_all)
+    hosts_all = {ip: h for ip, h in hosts_all.items() if in_nets(ip, nets)}
     inv = cur.get("inventory") or {}
     # "new": with device history = first seen in this run (name instead of IP, DHCP-proof); otherwise IP comparison with the previous run
     is_new = (lambda ip: (inv.get(ip) or {}).get("new")) if inv else (lambda ip: ip in new_hosts)
@@ -1188,7 +1324,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     R.append(f'<h2 id="hosts">Host inventory</h2><details class="tw" id="hostsBox" style="padding:10px 12px"><summary>'
              f'show {len(hosts_all)} hosts</summary>'
              + (f'<div class="rl-warn" style="margin:8px 0">Hidden: {e(", ".join(sorted(ghost)))} – "open" on '
-                f'{max(ghost.values())} of {len(hosts_all)} hosts in all networks. It is not the host that answers '
+                f'{max(ghost.values())} of {len(cur.get("hosts", {}))} hosts in all networks. It is not the host that answers '
                 f'but a device in between (typically the firewall\'s SIP/SCCP helper).</div>' if ghost else "")
              + '<div class="hfilters" id="hbar">'
              '<input class="search" id="hSearch" placeholder="filter: text · 10.80.0.0/25 · 10.80.0.10-50 · pc-,srv- (comma = or)">'
@@ -1248,10 +1384,19 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
                      + e(", ".join(f"{ip} ({(cur.get('rdns') or {}).get(ip, '')})" for ip in silent[:200]))
                      + ('' if len(silent) <= 200 else ' …') + '</p></details>')
     # Changes are visible via the filter "changes only" and the Δ column. DNS records without an answer are at the bottom.
-    a(inc_html + risk_section(sc, psc, tmap) + "".join(K) + '<div class="work" id="work"><div class="wl">' + "".join(T) + "".join(FT)
-      + '</div>' + DOCK + '</div>' + "".join(R) + dns_html)
-    a(f'<div class="foot">Generated {datetime.now():%Y-%m-%d %H:%M} · n8watch · read-only audit · '
+    part = {"groups": risk_groups(sc, psc, tmap), "nums": "".join(K), "over": "".join(T), "finds": "".join(FT),
+            "mssql": "".join(R[:cut["runs"]]), "runs": "".join(R[cut["runs"]:cut["hosts"]]), "hosts": "".join(R[cut["hosts"]:])}
+    box = checks_box(sm, fmap, tmap, turned)
+    if view:                                    # blocks that are switched off stay in the page (hidden), the script needs them
+        show = [k for k in view["blocks"] if k in part]
+        a(inc_html + risk_section(sc, psc, box + view_note(view, rows_all, rows)) + '<div class="work" id="work"><div class="wl">'
+          + "".join(f'<div data-block="{k}">{part[k]}</div>' for k in show)
+          + "".join(f'<div data-block="{k}" hidden>{part[k]}</div>' for k in part if k not in show) + '</div>' + DOCK + '</div>' + dns_html)
+    else:
+        a(inc_html + risk_section(sc, psc, box) + part["groups"] + part["nums"] + '<div class="work" id="work"><div class="wl">' + part["over"]
+          + part["finds"] + '</div>' + DOCK + '</div>' + part["mssql"] + part["runs"] + part["hosts"] + dns_html)
+    a(f'<div class="foot">Generated {datetime.now():%Y-%m-%d %H:%M} · n8watch{" " + e(live["version"]) if live.get("version") else ""} · read-only audit · '
       f'"No finding" means: the check ran and found nothing – "fixed" only appears where a previous run was affected · raw data per run under runs/&lt;run&gt;/raw</div></main>')
-    data = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
+    data = json.dumps(payload, ensure_ascii=False, default=str).replace("<", "\\u003c")   # no "<" at all: neither a tag nor a comment can start in it
     a(f'<script id="fdata" type="application/json">{data}</script><script>{JS}</script></body></html>')
     return "".join(H)

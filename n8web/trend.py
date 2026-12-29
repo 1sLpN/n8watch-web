@@ -64,6 +64,18 @@ def compute(con, data_of, profile: str, period: str, mstatus: dict, today: datet
         pairs.append({"id": r["id"], "fixed": sum(len(x["fix"]) for x in ch["rows"]),
                       "new": sum(len(x["added"]) for x in ch["rows"]),
                       "newdev": sum(len(x["newdev"]) for x in ch["rows"]), "again": again})
+    # the selection of the checks changed between two runs: values before and after are not directly comparable
+    import selection  # n8watch
+    offs = {r["id"]: selection.off_ids(data_of(r["id"])) for r in runs}
+    for a, r in zip([None] + runs[:-1], runs):
+        r["n_active"] = r["cov_total"] - len(selection.MANUAL) - len(offs[r["id"]]) if r["cov_total"] else None
+        less = sorted(offs[r["id"]] - offs[a["id"]]) if a else []
+        more = sorted(offs[a["id"]] - offs[r["id"]]) if a else []
+        r["sel"] = ", ".join([f"{x} off" for x in less] + [f"{x} on" for x in more])
+    st_run: dict = {}                                 # a check that did not run says nothing: neither fixed nor better
+    for row in con.execute("SELECT f.run_id, f.fid, f.status FROM findings f JOIN runs r ON r.id=f.run_id WHERE r.profile=?", (profile,)):
+        st_run.setdefault(row["run_id"], {})[row["fid"]] = row["status"]
+    ran = ("OPEN", "REVIEW", "RESOLVED", "INFO")
     # mean time to fix: per (finding, device) from first affected to the first full run without it (device seen)
     seen = {}
     for row in con.execute("SELECT h.run_id, h.device FROM run_hosts h JOIN runs r ON r.id=h.run_id WHERE r.profile=?", (profile,)):
@@ -78,7 +90,7 @@ def compute(con, data_of, profile: str, period: str, mstatus: dict, today: datet
         t = _dt(r["started"])
         for k in cur:
             start.setdefault(k, t)
-        for k in [k for k in start if k not in cur]:
+        for k in [k for k in start if k not in cur and st_run.get(r["id"], {}).get(k[0]) in ran]:
             if k[1] in seen.get(r["id"], set()) or k[1] == "domain" or k[1].startswith("x:"):
                 if not since or (t and t >= since):
                     durs.append((t - start[k]).days)
@@ -151,7 +163,7 @@ def compute(con, data_of, profile: str, period: str, mstatus: dict, today: datet
     for fid in set(na0) | set(na1):
         a0 = na0.get(fid, (0, None))[0] if na0.get(fid, (0, None))[1] in ("OPEN", "REVIEW") else 0
         a1 = na1.get(fid, (0, None))[0] if na1.get(fid, (0, None))[1] in ("OPEN", "REVIEW") else 0
-        if a0 != a1:
+        if a0 != a1 and na0.get(fid, (0, None))[1] in ran and na1.get(fid, (0, None))[1] in ran:
             mv.append((fid, a0 or 0, a1 or 0))
     better = sorted([m for m in mv if m[2] < m[1]], key=lambda m: m[2] - m[1])[:4]
     worse = sorted([m for m in mv if m[2] > m[1]], key=lambda m: m[1] - m[2])[:4]
@@ -175,7 +187,7 @@ def compute(con, data_of, profile: str, period: str, mstatus: dict, today: datet
         if dd and (not since or dd >= since):
             marks.append((mid, dd))
     return {"label": label, "runs": runs, "pairs": pairs, "kpis": kp, "better": better, "worse": worse, "longest": longest,
-            "marks": marks, "first": f0, "last": f1, "since": since}
+            "marks": marks, "selchg": [r for r in runs if r["sel"]], "first": f0, "last": f1, "since": since}
 
 
 def chart_exposure(runs: list, marks: list) -> str:
@@ -203,6 +215,11 @@ def chart_exposure(runs: list, marks: list) -> str:
                  f'stroke-dasharray="5 4"><title>{escape(name)}</title></polyline>')
     o.append('<polyline points="' + " ".join(f"{x(i):.1f},{y(r['exposure']):.1f}" for i, r in enumerate(runs))
              + '" fill="none" stroke="#ff9d3c" stroke-width="3"></polyline>')
+    for i, r in enumerate(runs):                       # dashed line: the selection of the checks changed here
+        if i and r.get("sel"):
+            xm = (x(i - 1) + x(i)) / 2
+            o.append(f'<line x1="{xm:.1f}" x2="{xm:.1f}" y1="{T}" y2="{H - B}" stroke="#ffd23f" stroke-width="1.5" stroke-dasharray="4 4">'
+                     f'<title>selection of the checks changed: {escape(r["sel"])}</title></line>')
     step = max(1, n // 8)
     for i, r in enumerate(runs):
         d = _dt(r["started"])

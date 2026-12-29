@@ -8,7 +8,7 @@
 #     or the scanner alone without a web console
 #   • update to this release, rollback
 #   • local accounts, certificates, Entra ID client secret, sign-in methods
-#   • scope hardening, scan schedule, SIEM forwarding, firewall, service account
+#   • scope hardening, scan schedule, SIEM forwarding, mail setup, firewall, service account
 #   • status and checks
 # It drives the project's own installers (deploy/install-core-worker.sh, install-sso.sh, install-worker.sh, n8web.py) –
 # nothing is installed differently from the guide. Safe to run again: finished steps are detected and skipped.
@@ -27,6 +27,7 @@ WORKERCFG=$ETCWEB/worker.yaml
 TLS=$ETCWEB/tls
 STATE=$ETCWEB/setup.env
 STAMP=$(date +%Y%m%d-%H%M%S)
+VERSION=$(head -n1 "$HERE/VERSION" 2>/dev/null || true)      # version of the release in this folder
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 #  Look and feel
@@ -62,7 +63,7 @@ banner() {
     printf '    %s\n' "$(c 2 '// scans while you sleep')"
   fi
   echo
-  printf '  %s%s%s  %s\n' "$B" "Setup wizard" "$R" "$(c 2 "· release folder $HERE")"
+  printf '  %s%s%s  %s\n' "$B" "Setup wizard${VERSION:+ $VERSION}" "$R" "$(c 2 "· release folder $HERE")"
   rule
 }
 rule()  { local w; w=$(tput cols 2>/dev/null || echo 80); (( w > 100 )) && w=100; printf '%s\n' "$(c 2 "$(printf '─%.0s' $(seq 1 "$w"))")"; }
@@ -145,6 +146,7 @@ load_state() {
 # YAML edit that keeps comments: yset FILE section.key 'value'   (section "" = top level, e.g. ".siem")
 YSET_PY='
 import os, re, shutil, stat, sys, yaml
+os.umask(0o077)
 path, dotted, value = sys.argv[1], sys.argv[2], sys.argv[3]
 sec, key = dotted.split(".", 1)
 text = open(path, encoding="utf-8").read()
@@ -198,7 +200,11 @@ svc_user() {   # owner of the database folder = the web user
   local db=""
   [[ -f $WORKERCFG ]] && db=$(yget "$WORKERCFG" db)
   [[ -z $db && -f $WEBCFG ]] && db=$(yget "$WEBCFG" db)
-  [[ -n $db && -d $(dirname "$db") ]] && stat -c %U "$(dirname "$db")" || true
+  [[ -n $db ]] || return 0
+  local d u; d=$(dirname "$db")
+  # the folder lies in the web user's home: a link there, or a folder of root, never decides whose commands are run
+  [[ -d $d && ! -L $d ]] || return 0
+  u=$(stat -c %U "$d"); [[ $u != root && $u != UNKNOWN ]] && printf '%s' "$u" || true
 }
 dbdir() { local u=${1:-$(svc_user)}; [[ -n $u ]] && printf '%s/.local/share/n8watch-web' "$(getent passwd "$u" | cut -d: -f6)" || true; }
 current() {   # what is installed right now
@@ -214,14 +220,14 @@ current() {   # what is installed right now
 core_installed()   { [[ -f $CORE/scripts/n8watch.py && -f $SCOPE ]]; }
 worker_installed() { [[ -f $WEBOPT/n8web.py && -f /etc/systemd/system/n8web-worker.service && -f $WORKERCFG ]]; }
 n8w()   { python3 -I "$CORE/scripts/n8watch.py" --config "$SCOPE" "$@"; }
-n8web() { local u; u=$(svc_user); [[ -n $u ]] || die "no web user found – install first"; runuser -u "$u" -- python3 -I "$WEBOPT/n8web.py" -c "$WEBCFG" "$@"; }
+n8web() { local u; u=$(svc_user); [[ -n $u && $u != root ]] || die "no web user found – install first (the database folder must belong to the web user, not to root)"; runuser -u "$u" -- python3 -I "$WEBOPT/n8web.py" -c "$WEBCFG" "$@"; }
 refresh_units() {   # the timer services belong to the scanner version: rewrite the installed ones, leave the timers alone
   compgen -G "/etc/systemd/system/n8watch-*.service" >/dev/null || return 0
   if n8w install-schedule --refresh | sed 's/^/    /'; then ok "scan services brought to this version"
   else warn "scan services not updated – run: sudo python3 -I $CORE/scripts/n8watch.py --config $SCOPE install-schedule --refresh"; fi
 }
 need_release() {
-  [[ -f $HERE/deploy/install-core-worker.sh && -f $HERE/deploy/install-sso.sh && -f $HERE/core/install.sh ]] || die "run this wizard from the unpacked n8watch-web release folder"
+  [[ -f $HERE/deploy/install-core-worker.sh && -f $HERE/deploy/install-sso.sh && -f $HERE/deploy/keep-settings.py && -f $HERE/core/install.sh ]] || die "run this wizard from the unpacked n8watch-web release folder"
   [[ $HERE != "$WEBOPT" ]] || die "you started the installed copy in $WEBOPT – start ./setup.sh from the unpacked release folder"
 }
 
@@ -523,7 +529,7 @@ do_tunnel_console() {   # console without web server: auth local, 127.0.0.1:8088
   local d; d=$(dbdir "$u")
   [[ -d $d ]] || die "$d missing – the worker creates it (step before)"
   install -d -o root -g root -m 755 "$ETCWEB"
-  local keep=""; [[ -f $WEBCFG ]] && { cp -a "$WEBCFG" "$WEBCFG.bak-$STAMP"; keep=$(grep -E '^siem:' "$WEBCFG" || true); }
+  local keep=""; [[ -f $WEBCFG ]] && cp -a "$WEBCFG" "$WEBCFG.bak-$STAMP"
   cat > "$WEBCFG" <<Y
 # n8watch-web console without sign-in – only 127.0.0.1, reached through an SSH tunnel. Written by setup.sh
 auth: local
@@ -534,7 +540,10 @@ n8watch_dir: $CORE
 db: $d/n8web.db
 audit_log: $d/audit.jsonl
 Y
-  [[ -n $keep ]] && echo "$keep" >> "$WEBCFG"
+  if [[ -f $WEBCFG.bak-$STAMP ]]; then      # limits and other settings made by hand stay
+    keep=$(python3 -I "$HERE/deploy/keep-settings.py" "$WEBCFG.bak-$STAMP" "$WEBCFG") || die "settings of $WEBCFG.bak-$STAMP not taken over"
+    [[ -n $keep ]] && ok "kept: $keep"
+  fi
   chown root:root "$WEBCFG"; chmod 644 "$WEBCFG"
   sed -e "s|@USER@|$u|g" -e "s|@DBDIR@|$d|g" -e 's|(behind Apache, Entra ID)|(SSH tunnel, no sign-in)|' \
       -e 's|auth: entra), only on 127.0.0.1:8088 behind Apache. Written by deploy/install-sso.sh|auth: local), only on 127.0.0.1:8088, SSH tunnel. Written by setup.sh|' \
@@ -648,6 +657,141 @@ do_siem() {
   hint "The Audit page shows \"NOT VERIFIED\" until the first entry was delivered (sign out and in again to trigger one)."
 }
 
+v_mail() { [[ $1 =~ ^[A-Za-z0-9_%+=~.-]+@([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*$ ]] || { err "an address like n8watch@corp.example"; return 1; }; }
+v_domains() { local x; [[ -n ${1//[ ,]/} ]] || { err "at least one domain"; return 1; }
+  for x in ${1//,/ }; do v_fqdn "$x" 2>/dev/null || { err "not a domain: $x"; return 1; }; done; }
+v_url0() { [[ -z $1 || $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] || { err "an address like https://n8watch.corp.example"; return 1; }; }
+do_mail() {   # weekly reports: only the root worker sends, so the settings live in worker.yaml alone
+  title "Mail setup"
+  [[ -f $WORKERCFG && -f $WEBOPT/n8web/m365.py ]] || { err "needs the installed worker of this version – run the update first (menu 2)"; return 1; }
+  hint "Always encrypted. Reports go only to addresses in the domains you name here. Nothing is sent before an operator"
+  hint "switches a report on in the console (Scans → Scan profiles)."
+  local a
+  if [[ -n $(yget "$WORKERCFG" mail.from) ]]; then
+    choose a "Already set up ($(yget "$WORKERCFG" mail.from)). What do you want to do?" "enter new settings" "send a test e-mail" "switch e-mail off" "back"
+    case $a in
+      2) mail_test; return ;;
+      3) yesno "Really switch e-mail off?" n || return 0
+         yset "$WORKERCFG" .mail "{}"; systemctl restart n8web-worker 2>/dev/null || true; ok "nothing is sent any more"; return 0 ;;
+      4) return 0 ;;
+    esac
+  fi
+  load_state
+  choose a "How are the e-mails sent?" "Microsoft 365 – app registration with a certificate, no password, only port 443" "SMTP – any mail server"
+  if (( a == 1 )); then mail_m365; else mail_smtp; fi
+}
+mail_smtp() {
+  local h t p sec=starttls ca="" from user="" pw="" pf="" files=()
+  ask h "Mail server" "" v_hostorip
+  choose t "Encryption" "STARTTLS (port 587)" "TLS (port 465)"
+  if (( t == 2 )); then sec=tls; ask p "Port" 465 v_port; else ask p "Port" 587 v_port; fi
+  if yesno "Is the mail server's certificate from your own (internal) CA?" n; then
+    local caf; ask caf "CA certificate (PEM)" "" v_file
+    openssl x509 -in "$caf" -noout 2>/dev/null || { err "not a PEM certificate: $caf"; return 1; }
+    install -o root -g root -m 644 "$caf" "$ETCWEB/mail-ca.pem"; ca="$ETCWEB/mail-ca.pem"
+  fi
+  ask from "Sender address" "" v_mail
+  if yesno "Does the mail server need a sign-in?" n; then
+    ask user "User name at the mail server" "$from" v_any
+    read -r -s -p "  ${YE}?${R} Password (not shown): " pw || exit 1; echo
+    [[ -n $pw ]] || { err "no password entered"; return 1; }
+    pf="$ETCWEB/mail-password"
+    ( umask 077; printf '%s\n' "$pw" > "$pf.new" ); chown root:root "$pf.new"; pw=""
+    files=(-- "$pf")                       # takes the place of the old one together with the settings
+  fi
+  hint "Firewall: TCP $p from this scanner to $h."
+  mail_save "$from" host "$h" port "$p" security "$sec" ca "$ca" user "$user" password_file "$pf" "${files[@]}"
+}
+mail_m365() {   # the private key is created here and never leaves this machine; only the certificate is uploaded
+  apt_install python3-jwt python3-cryptography openssl || return 1
+  local from tenant client obj other key="$ETCWEB/mail-m365.key" cer="$ETCWEB/mail-m365.cer" new=0
+  ask from "Sender: address of the mailbox the reports come from" "$(yget "$WORKERCFG" mail.from)" v_mail
+  if [[ -f $key.new && -f $cer.new ]]; then new=1; info "Going on with the certificate that was created last time."
+  elif [[ ! -f $key || ! -f $cer ]]; then new=1
+  elif yesno "Create a new certificate? (no = keep the one valid until $(openssl x509 -in "$cer" -noout -enddate | cut -d= -f2))" n; then new=1; fi
+  if (( new )) && [[ ! -f $key.new || ! -f $cer.new ]]; then
+    ( umask 077; openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 730 -subj "/CN=n8watch mail" -keyout "$key.new" -out "$cer.new" 2>/dev/null ) \
+      || { rm -f "$key.new" "$cer.new"; err "certificate not created"; return 1; }
+    chown root:root "$key.new" "$cer.new"; chmod 600 "$key.new"; chmod 644 "$cer.new"
+  fi
+  if (( new )); then
+    ok "certificate created, valid for two years. The private key stays on this machine."
+    info "Save these lines on your PC as n8watch-mail.cer (this is the public part, not a secret):"; echo
+    cat "$cer.new"; echo
+  fi
+  local files=(); if (( new )); then files=(-- "$key" "$cer"); fi
+  if [[ $(yget "$WORKERCFG" mail.via) == microsoft365 && $(yget "$WORKERCFG" mail.from) == "$from" ]] \
+     && yesno "Same app and mailbox as before, their setup at Microsoft is done? (no = show all steps)" y; then
+    if (( new )); then
+      info "Upload the new certificate: Entra admin center → App registrations → the app → Certificates & secrets → Certificates"
+      hint "The old one stays in use until you go on. Remove it there afterwards."; pause
+    fi
+    mail_save "$from" via microsoft365 tenant "$(yget "$WORKERCFG" mail.tenant)" client "$(yget "$WORKERCFG" mail.client)" certificate "$cer" key "$key" "${files[@]}"
+    return
+  fi
+  info "1. Microsoft Entra admin center → App registrations → New registration"
+  hint "   Name: n8watch mail, only this organization, no redirect URI. Its own app, not the one for the sign-in."
+  info "2. In this app: Certificates & secrets → Certificates → Upload certificate → n8watch-mail.cer"
+  info "3. Add NO API permission. In particular not Mail.Send: it would let the app send as every mailbox."
+  echo
+  ask tenant "Directory (tenant) ID, from the app's overview" "$(yget "$WORKERCFG" mail.tenant)" v_guid
+  ask client "Application (client) ID, from the app's overview" "$(yget "$WORKERCFG" mail.client)" v_guid
+  hint "Not from the app registration: Entra → Enterprise applications → n8watch mail → Object ID."
+  ask obj "Object ID of the enterprise application" "" v_guid
+  ask other "A second mailbox, to show that the app cannot send as it (for example your own)" "" v_mail
+  echo; info "4. Exchange Online PowerShell, as Exchange administrator (paste block by block):"; echo
+  cat <<P
+Connect-ExchangeOnline
+
+# the sender: a shared mailbox (leave this line out if the mailbox exists)
+New-Mailbox -Shared -Name "n8watch" -PrimarySmtpAddress "$from"
+
+# the app may send, but only as this one mailbox
+\$mb = Get-Mailbox "$from"
+New-ServicePrincipal -AppId "$client" -ObjectId "$obj" -DisplayName "n8watch mail"
+New-ManagementScope -Name "n8watch mail" -RecipientRestrictionFilter "ExternalDirectoryObjectId -eq '\$(\$mb.ExternalDirectoryObjectId)'"
+New-ManagementRoleAssignment -Name "n8watch mail" -App "$obj" -Role "Application Mail.Send" -CustomResourceScope "n8watch mail"
+
+# check: InScope must be True for the first and False for the second
+Test-ServicePrincipalAuthorization -Identity "$obj" -Resource "$from" | Format-Table
+Test-ServicePrincipalAuthorization -Identity "$obj" -Resource "$other" | Format-Table
+P
+  echo; hint "It can take up to 2 hours until Microsoft applies a new role. These settings can be saved already."
+  hint "Firewall: TCP 443 from this scanner to login.microsoftonline.com and graph.microsoft.com."
+  MAIL_OTHER=$other
+  mail_save "$from" via microsoft365 tenant "$tenant" client "$client" certificate "$cer" key "$key" "${files[@]}"
+}
+mail_save() {   # mail_save SENDER key value … [-- file …]   – files: <file>.new takes the place of <file> together with the settings
+  local from=$1 doms url lit f kv=(); shift
+  while (( $# )) && [[ $1 != -- ]]; do kv+=("$1" "$2"); shift 2; done
+  [[ ${1:-} == -- ]] && shift
+  ask doms "Allowed recipient domains (comma or space)" "${from#*@}" v_domains
+  ask url "Address of the console for the link in the e-mail (empty: no link)" "${HOST:+https://$HOST}" v_url0
+  lit=$(python3 -I -c 'import json, sys
+sys.path.insert(0, sys.argv[1])
+from n8web import reports
+frm, doms, url, *kv = sys.argv[2:]
+m = {**dict(zip(kv[::2], kv[1::2])), "from": frm, "allowed_domains": doms.replace(",", " ").split(), "console_url": url}
+m = {k: int(v) if k == "port" else v for k, v in m.items() if v != ""}
+reports.mail_conf({"mail": m})
+print(json.dumps(m))' "$WEBOPT" "$from" "$doms" "$url" "${kv[@]}") || { err "settings refused – nothing changed"; return 1; }
+  for f in "$@"; do mv -f "$f.new" "$f" || { err "$f not written"; return 1; }; done
+  yset "$WORKERCFG" .mail "$lit" && ok "$WORKERCFG"
+  systemctl restart n8web-worker 2>/dev/null || true
+  if yesno "Send a test e-mail now?" y; then mail_test || true; fi
+  hint "Next: console → Scans → Scan profiles → choose a profile → Weekly report by e-mail."
+}
+mail_test() {
+  local to other="" extra=()
+  ask to "Send the test e-mail to" "" v_mail
+  if [[ $(yget "$WORKERCFG" mail.via) == microsoft365 ]]; then
+    ask other "Second mailbox that the app must not be able to send as" "${MAIL_OTHER:-}" v_mail; extra=(--other "$other")
+    hint "If the app can send as it by mistake, one test e-mail goes from there to your sender mailbox, to nobody else."
+  fi
+  python3 -I "$WEBOPT/n8web.py" -c "$WORKERCFG" mail --to "$to" "${extra[@]}" | sed 's/^/  /' \
+    || { warn "not everything passed – again later: Optional setup → mail setup → send a test e-mail"; return 1; }
+}
+
 do_first_scan() {
   title "First full scan"
   hint "Takes about an hour for ~300 hosts. The console stays empty until a scan has finished."
@@ -655,7 +799,7 @@ do_first_scan() {
   if worker_installed; then choose how "How?" "queue it for the worker (runs in the background, visible on the Scans page)" "run it here and watch the output" "later"
   else choose how "How?" "run it here and watch the output" "later"; how=$((how + 1)); fi
   case $how in
-    1) local u; u=$(svc_user)
+    1) local u; u=$(svc_user); [[ -n $u && $u != root ]] || { err "no web user found"; return 1; }
        # the console's own queue function: same checks and the same audit entry as the Scans page
        ( cd / && runuser -u "$u" -- python3 -I -c 'import sys
 sys.path.insert(0, sys.argv[1])
@@ -985,6 +1129,7 @@ optional_menu() {
     choose a "What do you want to set up?" \
       "scope hardening – allowlist for the audit account, verified LDAPS, network segment" \
       "scan schedule – systemd timers" "SIEM forwarding – audit trail as syslog" \
+      "mail setup – Microsoft 365 or SMTP, allowed domains" \
       "local firewall – SSH/HTTPS only from the admin network" \
       "service account – move the console from a personal user to n8web" \
       "start a full scan now" "back"
@@ -992,11 +1137,12 @@ optional_menu() {
       1) do_harden_scope || true ;;
       2) do_schedule || true ;;
       3) do_siem || true ;;
-      4) load_state; current
+      4) do_mail || true ;;
+      5) load_state; current
          do_firewall "$([[ $CUR_AUTH == local ]] && echo 22 || echo "22, 443")" && save_state || true ;;
-      5) migrate_service_account || true ;;
-      6) do_first_scan ;;
-      7) return 0 ;;
+      6) migrate_service_account || true ;;
+      7) do_first_scan ;;
+      8) return 0 ;;
     esac
     pause
   done
@@ -1089,7 +1235,7 @@ while :; do
     "Update to this release / roll back" \
     "Local accounts – add, role, reset, unlock, remove" \
     "Sign-in & certificate – renew certificate, Entra secret, sign-in methods" \
-    "Optional setup – scope hardening, schedule, SIEM, firewall, service account, scan" \
+    "Optional setup – scope hardening, schedule, SIEM, mail setup, firewall, service account, scan" \
     "Status & checks" \
     "Exit"
   case $MAIN in

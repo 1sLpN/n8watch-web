@@ -727,12 +727,38 @@ def main() -> int:
           "operator: mark form lists the affected hosts to choose from")
     arch_ = sc.get("/archive", headers=hv).text
     import re as _re_n
-    check('<a href="/archive" class="on">Archive</a>' in arch_ and 'href="/archive"' in sc.get("/", headers=hv).text
+    check('<a href="/archive" class="on"><b>Archive</b>' in arch_ and 'href="/archive"' in sc.get("/", headers=hv).text
           and 'href="/archive"' in sc.get("/findings", headers=hv).text,
           "navigation: Archive is its own entry (marked on the archive page, present on report and console pages)")
+    rep_ = sc.get("/", headers=hv)
+    nc_ = re.search(r"nonce-([\w-]+)", rep_.headers["content-security-policy"])
+    groups_ = [x for x in ("Results", "Scans", "History") if f'aria-expanded="false">{x} ' in rep_.text]
+    check(len(groups_) == 3 and nc_ and f'<script nonce="{nc_[1]}" src="/static/nav.js">' in rep_.text
+          and "/static/nav.css" in rep_.text and 'class="nl on"' in arch_ and "/static/nav.js" in arch_,
+          "navigation: fold-out groups on console and report pages, the area of the open page is marked")
     src_ = sc.get("/findings", headers=hv).text
     check('<footer class="srcnote">' in src_ and 'href="https://github.com/1sLpN/n8watch-web"' in src_,
           "AGPL-3.0: console pages link the source code")
+
+    # version: one file for the wizard and the console footer; never visible without signing in
+    ver_ = (ROOT / "VERSION").read_text().strip()
+    rel_ = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
+    num_ = lambda s: tuple(int(x) for x in s.split("."))
+    check(re.fullmatch(r"\d+\.\d+\.\d+", ver_) and rel_ and num_(ver_) >= num_(rel_[0]),
+          f"version: VERSION is X.Y.Z and not older than the newest release in the changelog ({ver_})")
+    foot_ = f'<footer class="srcnote">n8watch {ver_} ·'
+    rid_ = sc.get("/api/runs", headers=hv).json()[0]["id"]
+    check(foot_ in src_ and all(f"· n8watch {ver_} · read-only audit" in sc.get(u_, headers=hv).text for u_ in ("/", f"/report/{rid_}")),
+          "version: in the footer of console and report pages")
+    lpv_ = TestClient(create_app(scfg), raise_server_exceptions=False, base_url="https://testserver").get("/login").text   # own client: /login renews the CSRF token
+    check(ver_ not in lpv_ and 'class="srcnote"' in lpv_,
+          "version: not on the sign-in page")
+    fn_ = re.search(r"^c\(\) \{.*?^rule\(\)[^\n]*$", (ROOT / "setup.sh").read_text(encoding="utf-8"), re.M | re.S).group(0)
+    vl_ = re.search(r"^VERSION=.*$", (ROOT / "setup.sh").read_text(encoding="utf-8"), re.M).group(0)
+    wz_ = [subprocess.run(["bash", "-c", f'set -Eeuo pipefail; E= R= B= D=; HERE=$1\n{vl_}\n{fn_}\nbanner', "_", str(h_)],
+                          capture_output=True, text=True) for h_ in (ROOT, tmp)]
+    check(all(w_.returncode == 0 for w_ in wz_) and f"Setup wizard {ver_}  ·" in wz_[0].stdout and "Setup wizard  ·" in wz_[1].stdout,
+          "version: shown in the header of the setup wizard (left out if the file is missing)")
     ic_ = sc.get("/", headers=hv).text, sc.get("/findings", headers=hv).text
     check('rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in ic_[0] and 'href="/static/favicon.svg"' in ic_[1],
           "favicon: report pages carry it inline (also as standalone file), console pages link it")
@@ -967,7 +993,8 @@ def main() -> int:
     other_ip = not _raises(lambda: AC.begin(acs, "zz-other", "pw-pw-pw-pw-pw-1", t6, "10.9.9.8"), AC.RateLimited)
     import json as _js
     pend = _js.loads(acs.read_text())["pending"]
-    per_name = sum(1 for v in pend.values() if v.get("user") == "olga")
+    from collections import Counter as _Cn
+    per_name = max(_Cn(v["who"] for v in pend.values() if v.get("user") == "olga").values())      # per name and client
     AC.LIMITER.reset()
     lc6 = TestClient(create_app(both), raise_server_exceptions=False, base_url="https://testserver")
     lc6.get("/login")
@@ -1021,6 +1048,21 @@ def main() -> int:
     r = subprocess.run([sys.executable, str(ROOT / "n8web.py"), "-c", str(cfgf), "serve", "--host", "0.0.0.0"],
                        capture_output=True, text=True, timeout=30)
     check(r.returncode == 2, "serve refuses a non-loopback address without --allow-remote")
+
+    # active checks and scan profiles: own file, own data
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "checks_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)
+    print(r.stdout, end="")
+    check(r.returncode == 0, "active checks and scan profiles" + ("" if r.returncode == 0 else f": {r.stderr[-800:]}"))
+
+    # own views and weekly reports: the same way
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "views_reports_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)
+    print(r.stdout, end="")
+    check(r.returncode == 0, "own views and weekly reports" + ("" if r.returncode == 0 else f": {r.stderr[-800:]}"))
+
+    # limits and clean-up around the sign-in, the audit log and the worker: the same way
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "limits_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)
+    print(r.stdout, end="")
+    check(r.returncode == 0, "limits of sign-in, audit log and worker" + ("" if r.returncode == 0 else f": {r.stderr[-800:]}"))
 
     print("Result:", "PASSED" if not fails else f"{fails} failures")
     return 1 if fails else 0

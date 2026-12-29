@@ -108,7 +108,7 @@ Recommended order: from the most harmless to the most active. The only listening
   wrong/missing channel or service binding values. No relay, no database permissions needed.
 - **Traces:** SQL Server error log "Login failed … untrusted domain" (error 18452) with a random host/program name;
   at the DC 4776. The deliberate failures fail at the SQL Server, not at the DC – check `badPwdCount` anyway.
-- **Cross-check:** `uv run --directory <RelayInformer>/Python relayinformer mssql --target <ip> --user <dom>/<user>`
+- **Cross-check:** `<RelayInformer>/Python/.venv/bin/relayinformer mssql --target <ip> --user <dom>/<user>`
 
 ## 10 · egress – SMB to the internet
 `run --only egress --target <any IP in scope>`

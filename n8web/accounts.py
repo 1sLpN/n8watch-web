@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -42,7 +43,14 @@ COOKIE = "__Host-n8session"
 # "name" counts per name AND client, so one client guessing cannot block the real user elsewhere; "name_all" caps
 # the guesses on one name from many clients. Wrong passwords never lock the account (that would let anyone who
 # knows a name lock it) – only wrong codes after the right password do.
-LIMITS = {"name": (10, 15 * 60), "name_all": (100, 15 * 60), "ip": (30, 15 * 60), "all": (300, 15 * 60)}
+# "name_all" and "all" do not apply to a client that signed in with this name before (KNOWN_SECONDS), so guesses from
+# elsewhere cannot keep people out; "name" and "ip" always apply. "code": the code step, per client.
+# "note"/"note_all": audit entries about refused attempts, one per client and window (a flood fills no log).
+LIMITS = {"name": (10, 15 * 60), "name_all": (100, 15 * 60), "ip": (30, 15 * 60), "all": (300, 15 * 60),
+          "code": (30, 15 * 60), "note": (1, 15 * 60), "note_all": (60, 15 * 60)}
+KNOWN_SECONDS = 90 * 86400
+MAX_KNOWN = 2000
+MAX_KEYS = 20000                  # limiter entries in memory
 MAX_PENDING = 500                 # open sign-in references overall
 MAX_PENDING_PER_NAME = 3
 SCRYPT_PARALLEL = 2               # password checks at the same time; more wait briefly, then count as limited
@@ -54,6 +62,16 @@ class RateLimited(Exception):
     """Too many sign-in attempts (per name, per client or overall) – the page says so, for every name alike."""
 
 
+def client_key(client: str) -> str:
+    """The client as the limits count it: an IPv6 network of 64 bits belongs to one connection."""
+    try:
+        a = ipaddress.ip_address(client)
+    except ValueError:
+        return client
+    a = getattr(a, "ipv4_mapped", None) or a
+    return str(a) if a.version == 4 else str(ipaddress.ip_network((int(a) >> 64 << 64, 64)))
+
+
 class _Limiter:
     def __init__(self):
         import threading
@@ -63,18 +81,23 @@ class _Limiter:
 
     def take(self, keys: list[tuple[str, str]], now: float) -> bool:
         with self.lock:
+            live = {}
             for kind, k in keys:
                 n, win = LIMITS[kind]
-                q = [t for t in self.hits.get((kind, k), []) if t > now - win]
-                self.hits[(kind, k)] = q
-                if len(q) >= n:
-                    return False
-            for kind, k in keys:
-                self.hits[(kind, k)].append(now)
-            if len(self.hits) > 20000:                 # many distinct names/clients: forget the oldest
-                for key in sorted(self.hits, key=lambda x: max(self.hits[x] or [0]))[:10000]:
+                live[(kind, k)] = [t for t in self.hits.get((kind, k), []) if t > now - win]
+                if len(live[(kind, k)]) >= n:
+                    return False                       # nothing is stored for a refused attempt
+            for key, q in live.items():
+                self.hits[key] = [*q, now]
+            if len(self.hits) > MAX_KEYS:              # many distinct names/clients: what ran out, then the oldest
+                self.hits = {key: q for key, q in self.hits.items() if q[-1] > now - LIMITS[key[0]][1]}
+                for key in sorted(self.hits, key=lambda x: self.hits[x][-1])[:max(0, len(self.hits) - MAX_KEYS // 2)]:
                     del self.hits[key]
             return True
+
+    def note(self, client: str, now: float | None = None) -> bool:
+        """May this refused attempt be written to the audit log?"""
+        return self.take([("note", client_key(client)), ("note_all", "")], now if now is not None else time.time())
 
     def reset(self) -> None:
         with self.lock:
@@ -100,7 +123,7 @@ def store_path(cfg: dict) -> Path:
 @contextlib.contextmanager
 def _state(path: Path, write: bool = True):
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    lock = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         try:
@@ -110,14 +133,17 @@ def _state(path: Path, write: bool = True):
         data.setdefault("users", {})
         data.setdefault("sessions", {})
         data.setdefault("pending", {})
+        data.setdefault("known", {})
         yield data
         if write:                               # never raise inside the block: failures must be written too
             now = time.time()
             data["sessions"] = {k: v for k, v in data["sessions"].items()
                                 if v.get("exp", 0) > now and v.get("seen", 0) + IDLE_SECONDS > now}
             data["pending"] = {k: v for k, v in data["pending"].items() if v.get("exp", 0) > now}
+            data["known"] = dict(sorted(((k, t) for k, t in data["known"].items() if t > now - KNOWN_SECONDS),
+                                        key=lambda x: x[1])[-MAX_KNOWN:])
             tmp = path.with_name(path.name + ".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w") as fh:
                 json.dump(data, fh, indent=1, sort_keys=True)
                 fh.flush()
@@ -251,17 +277,24 @@ def _sid(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _known(name: str, client: str, u: dict) -> str:
+    """Key of "signed in with this name from this client before"; ends with the account."""
+    return _sid(f"known|{name}|{client}|{u.get('created', 0)}")
+
+
 def begin(path: Path, name: str, pw: str, now: float | None = None, client: str = "") -> tuple[str, str]:
     """Step 1 (user + password). Returns (reference for step 2, user name as typed) – right or wrong.
     Raises RateLimited when a limit is reached (same for known and unknown names). The password check (scrypt)
     runs outside the file lock, at most SCRYPT_PARALLEL at a time (AUD-006)."""
     now = now if now is not None else time.time()
     name = (name or "").strip().lower()[:32]
-    keys = [("name", f"{name}|{client}"), ("name_all", name), ("all", "")] + ([("ip", client)] if client else [])
-    if not LIMITER.take(keys, now):
-        raise RateLimited(name)
+    client = client_key(client)
     with _state(path, write=False) as st:
         u = dict(st["users"].get(name) or {})
+        known = bool(u) and st["known"].get(_known(name, client, u), 0) > now - KNOWN_SECONDS
+    keys = [("name", f"{name}|{client}")] + ([("ip", client)] if client else [])
+    if not LIMITER.take(keys + ([] if known else [("name_all", name), ("all", "")]), now):
+        raise RateLimited(name)
     if not LIMITER.sem.acquire(timeout=5):
         raise RateLimited(name)
     try:
@@ -275,22 +308,36 @@ def begin(path: Path, name: str, pw: str, now: float | None = None, client: str 
     ref = secrets.token_urlsafe(24)
     with _state(path) as st:
         pend = st["pending"]
-        mine = sorted((v.get("exp", 0), k) for k, v in pend.items() if v.get("user") == name)
+        who = _sid(f"{name}|{client}")            # per name and client: others cannot push out this sign-in
+        mine = sorted((v.get("exp", 0), k) for k, v in pend.items() if v.get("who") == who)
         for _, k in mine[:max(0, len(mine) - MAX_PENDING_PER_NAME + 1)]:
             pend.pop(k, None)
         if len(pend) >= MAX_PENDING:
-            for _, k in sorted((v.get("exp", 0), k) for k, v in pend.items())[:len(pend) - MAX_PENDING + 1]:
-                pend.pop(k, None)
-        pend[_sid(ref)] = {"user": name, "ok": ok, "exp": now + PENDING_SECONDS, "ver": u.get("ver", 0)}
+            for *_, k in sorted((bool(v.get("ok")), v.get("exp", 0), k) for k, v in pend.items())[:len(pend) - MAX_PENDING + 1]:
+                pend.pop(k, None)                 # those with a wrong password first
+        pend[_sid(ref)] = {"user": name, "ok": ok, "exp": now + PENDING_SECONDS, "ver": u.get("ver", 0), "who": who}
     return ref, name
 
 
-def finish(path: Path, ref: str, code: str, now: float | None = None) -> tuple[str, str, str]:
-    """Step 2 (code). -> (session token, user, role). Raises SignInError with the reason (audit log only)."""
+class UnknownStep(SignInError):
+    """The reference of the code step does not exist or is too old – anyone can send that."""
+
+
+def finish(path: Path, ref: str, code: str, now: float | None = None, client: str = "") -> tuple[str, str, str]:
+    """Step 2 (code). -> (session token, user, role). Raises SignInError with the reason (audit log only) or
+    RateLimited."""
     now = now if now is not None else time.time()
+    client = client_key(client)
+    if not LIMITER.take([("code", client)], now):
+        raise RateLimited("")
+    if not (isinstance(ref, str) and ref.isascii() and 0 < len(ref) < 100):
+        raise UnknownStep("sign-in step expired or unknown")
+    with _state(path, write=False) as st:            # nothing is written for a reference that does not exist
+        if st["pending"].get(_sid(ref), {}).get("exp", 0) <= now:
+            raise UnknownStep("sign-in step expired or unknown")
     reason, token, role, name = "", "", "", ""
     with _state(path) as st:                         # failures must be written too, so never raise in here
-        pend = st["pending"].pop(_sid(ref), None) if isinstance(ref, str) and ref.isascii() and 0 < len(ref) < 100 else None
+        pend = st["pending"].pop(_sid(ref), None)
         if not pend or pend.get("exp", 0) <= now:
             reason = "sign-in step expired or unknown"
         else:
@@ -309,6 +356,7 @@ def finish(path: Path, ref: str, code: str, now: float | None = None) -> tuple[s
                     token, role = secrets.token_urlsafe(32), u.get("role", "viewer")
                     st["sessions"][_sid(token)] = {"user": name, "exp": now + SESSION_SECONDS, "seen": now,
                                                    "created": now}
+                    st["known"][_known(name, client, u)] = now
                 elif not pend.get("ok"):
                     reason = "wrong password"                # no lockout: slowed down by LIMITS only
                 else:
@@ -325,11 +373,12 @@ def finish(path: Path, ref: str, code: str, now: float | None = None) -> tuple[s
 def login(path: Path, name: str, pw: str, code: str, now: float | None = None, client: str = "") -> tuple[str, str, str]:
     """Both steps at once (CLI and tests)."""
     ref, _ = begin(path, name, pw, now, client)
-    return finish(path, ref, code, now)
+    return finish(path, ref, code, now, client)
 
 
-def session_user(path: Path, token: str, now: float | None = None) -> tuple[str, str] | None:
-    """-> (user, current role) for a valid session, else None. Refreshes the idle timer at most once a minute."""
+def session_user(path: Path, token: str, now: float | None = None, touch: bool = True) -> tuple[str, str] | None:
+    """-> (user, current role) for a valid session, else None. Refreshes the idle timer at most once a minute;
+    touch=False: not at all (requests the page makes by itself)."""
     if not token or len(token) > 100 or not token.isascii():
         return None
     now = now if now is not None else time.time()
@@ -340,7 +389,7 @@ def session_user(path: Path, token: str, now: float | None = None) -> tuple[str,
         if not s or not u or s.get("exp", 0) <= now or s.get("seen", 0) + IDLE_SECONDS <= now:
             return None
         fresh = now - s.get("seen", 0) < 60
-    if not fresh:
+    if touch and not fresh:
         with _state(path) as st:
             if sid in st["sessions"]:
                 st["sessions"][sid]["seen"] = now

@@ -25,5 +25,11 @@
   {% for a in runs_ %}<tr><th scope="row" class="mono"><a href="/archive/{{ a.name }}" target="_blank" rel="noopener">{{ a.label }}</a></th><td class="mono small">{{ a.when|dt }}</td><td class="num small">{{ (a.size / 1024)|round|int }} KB</td><td><a class="small" href="/archive/{{ a.name }}?download=1">download</a></td></tr>{% endfor %}
   </tbody></table>{% else %}<p class="muted small">None yet – written by the worker after each import.</p>{% endif %}
 </section>
+{% if reports_ %}<section class="card" style="flex:1 1 420px">
+  <h2>Weekly reports of the scan profiles ({{ reports_|length }})</h2>
+  <table class="t"><thead><tr><th scope="col">Profile</th><th scope="col">Day</th><th scope="col" class="num">Size</th><th scope="col"></th></tr></thead><tbody>
+  {% for a in reports_ %}<tr><th scope="row"><a href="/archive/{{ a.name }}" target="_blank" rel="noopener">{{ a.prof }}</a></th><td class="mono small">{{ a.label }}</td><td class="num small">{{ (a.size / 1024)|round|int }} KB</td><td><a class="small" href="/archive/{{ a.name }}?download=1">download</a></td></tr>{% endfor %}
+  </tbody></table>
+</section>{% endif %}
 </div>
 {% endblock %}

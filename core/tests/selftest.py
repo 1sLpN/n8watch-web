@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]      # also with python3 -I
 import yaml  # noqa: E402
 
 import checks  # noqa: E402
@@ -634,6 +634,43 @@ def main():
         print(f"[{'ok ' if ok8 else 'FAIL'}] AUD-008: core run events (start/end, auth exceptions) go to the SIEM as well")
         fails += not ok8
 
+    # ---- a slow SIEM receiver holds up neither the caller nor other events ----------------------------------
+    import siem as _si9, socket as _s9, threading as _t9, time as _tm9, tempfile as _tf9
+    _got9, _go9 = [], _t9.Event()
+    _srv9 = _s9.create_server(("127.0.0.1", 0))
+    def _acc9():
+        while True:
+            c, _ = _srv9.accept(); b = b""
+            c.settimeout(0.2)
+            _go9.set()
+            try:
+                while True:
+                    try:
+                        d_ = c.recv(65536)
+                        b += d_
+                        if not d_ and b:
+                            _got9.append(b); b = b""
+                    except TimeoutError:
+                        pass
+                    c.sendall(b"x"); _tm9.sleep(0.2)          # never closes, always has something to say
+            except OSError:
+                c.close()
+    _t9.Thread(target=_acc9, daemon=True).start()
+    _keep9 = _si9.DRAIN
+    _si9.DRAIN = 1
+    _fw9 = _si9.Forwarder({"host": "127.0.0.1", "port": _srv9.getsockname()[1]}, Path(_tf9.mkdtemp()) / "spool.jsonl")
+    _a9 = _t9.Thread(target=_fw9.send, args=({"n": 1},)); _a9.start(); _go9.wait(5)
+    _t0 = _tm9.time(); _fw9.send({"n": 2}, background=True); _w9 = _tm9.time() - _t0
+    _a9.join(15)
+    _end9 = _tm9.time() + 10
+    while (_si9.status(_fw9.spool).get("sent") != 2 or _fw9.spool.stat().st_size) and _tm9.time() < _end9:
+        _tm9.sleep(0.05)
+    _all9 = b"".join(_got9)
+    ok9 = _w9 < 0.5 and not _a9.is_alive() and _all9.count(b'{"n":1}') == 1 and _all9.count(b'{"n":2}') == 1 and not _fw9.spool.stat().st_size
+    _si9.DRAIN = _keep9
+    print(f"[{'ok ' if ok9 else 'FAIL'}] SIEM receiver that never finishes: events are queued at once ({_w9:.2f} s), each one sent once")
+    fails += not ok9
+
     # ---- AUD-007: the scope for credentialed access is fixed before the first logon --------------------------
     import importlib as _il
     import collectors as _C
@@ -844,6 +881,10 @@ def main():
             and "State as of" not in html and "FS-OLD fixed" not in html)
     print(f"[{'ok ' if ok_l else 'FAIL'}] report live mode (web console) – default report unchanged")
     fails += not ok_l
+    import selection_test                                    # which checks run (selection.py)
+    fails += selection_test.run_all()
+    import hostile_test                                      # input that devices and AD objects control
+    fails += hostile_test.run_all()
     print(f"\nReport: {args.html}")
     print("Result:", "PASSED" if not fails else f"{fails} failures")
     return 1 if fails else 0

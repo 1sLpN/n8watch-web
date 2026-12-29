@@ -129,7 +129,7 @@ def _dechunk(raw: bytes) -> bytes:
 # --- what the answers say ---------------------------------------------------
 def parse_vcenter(text: str) -> dict | None:
     """ServiceContent.about of a vCenter -> {"version", "build"}; None for ESXi and everything else."""
-    m = re.search(r"<about\b[^>]*>(.{0,4000}?)</about>", text, re.S)
+    m = re.search(r"<about\b[^>]{0,200}>(.{0,4000}?)</about>", text, re.S)
     if not m:
         return None
 
@@ -154,7 +154,7 @@ def parse_exchange(r: dict) -> dict | None:
     return None
 
 
-ASPNET_BUILD = re.compile(r"ASP\.NET[^<>:\d]{0,20}:\s*(?:&nbsp;)?\s*(\d\.\d{1,2}\.\d{1,5}(?:\.\d{1,5})?)", re.I)
+ASPNET_BUILD = re.compile(r"ASP\.NET[^<>:\d]{0,20}:\s{0,20}(?:&nbsp;)?\s{0,20}(\d\.\d{1,2}\.\d{1,5}(?:\.\d{1,5})?)", re.I)
 ASPNET_PAGE = re.compile(r"<title>[^<]{0,300}</title>.{0,3000}?<h1>[^<]{0,80}'/[^<]{0,200}<hr", re.I | re.S)
 
 
@@ -224,6 +224,8 @@ def host_names(h: dict) -> list[str]:
     out: list[str] = []
 
     def add(n):
+        if len(out) >= MAX_NAMES:                  # a certificate can list any number of names
+            return
         n = (n or "").strip().rstrip(".").lower()
         if n and NAME.fullmatch(n) and not re.fullmatch(r"[\d.]+", n) and n not in out:
             out.append(n)

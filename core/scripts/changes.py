@@ -111,7 +111,7 @@ def same_asset(prev: dict, prev_ip: str, cur: dict, cur_ip: str) -> bool:
 
 
 def entry_ip(entry: str) -> str:
-    m = IP_RE.search(entry)
+    m = None if entry.startswith("AD: ") else IP_RE.search(entry)      # AD text is not an address of the scanner
     return m.group(1) if m else ""
 
 
@@ -146,9 +146,10 @@ def ad_checked(run: dict, fid: str) -> bool:
 
 
 def _key(entry: str, names: dict) -> str:
-    m = IP_RE.search(entry)
+    m = None if entry.startswith("AD: ") else IP_RE.search(entry)      # AD attributes are written by the computer itself
     if not m:
-        k = re.sub(r"\s*\(.*?\)\s*", "", CARRIED.sub("", legacy(entry))).strip().lower()   # e.g. CA or domain entries
+        entry = " ".join(entry[:2000].split())
+        k = re.sub(r" ?\([^()]{0,200}\) ?", "", CARRIED.sub("", legacy(entry))).strip().lower()   # e.g. CA or domain entries
         return "x:" + re.sub(r"\b\d+ days old\b", "# days old", k)             # krbtgt age grows every run
     ip = m.group(1)
     return f"n:{names[ip]}" if names.get(ip) else f"ip:{ip}"

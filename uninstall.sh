@@ -71,9 +71,15 @@ trap 'err "stopped at line $LINENO: $BASH_COMMAND"' ERR
 run()  { if (( DRY )); then printf '    %s\n' "$(c 2 "would run: $*")"; else "$@"; fi; }
 runq() { if (( DRY )); then printf '    %s\n' "$(c 2 "would run: $*")"; else "$@" >/dev/null 2>&1; fi; }
 # shred files with secrets before deleting them (best effort on SSD/journaling file systems – see the note at the end)
-shred_rm() { local f; for f in "$@"; do [[ -f $f ]] || continue; if (( DRY )); then printf '    %s\n' "$(c 2 "would shred: $f")"
+# no folder on the way to a path is a link, except links of root: the web user owns its database folder and could
+# point it anywhere
+own_path() { local d; d=$(dirname -- "$1"); while [[ $d != / && $d != . ]]; do
+    if [[ -L $d && $(stat -c %u -- "$d") != 0 ]]; then warn "$1 left alone: $d is a symlink"; return 1; fi; d=$(dirname -- "$d"); done; }
+shred_rm() { local f; for f in "$@"; do [[ -f $f || -L $f ]] || continue; own_path "$f" || continue
+  if [[ -L $f ]]; then rm_path "$f"; continue; fi        # only the link, never what it points to
+  if (( DRY )); then printf '    %s\n' "$(c 2 "would shred: $f")"
   else shred -u -z -n 1 "$f" 2>/dev/null || rm -f "$f"; ok "shredded $f"; fi; done; }
-rm_path() { local p; for p in "$@"; do [[ -e $p || -L $p ]] || continue; if (( DRY )); then printf '    %s\n' "$(c 2 "would remove: $p")"
+rm_path() { local p; for p in "$@"; do [[ -e $p || -L $p ]] || continue; own_path "$p" || continue; if (( DRY )); then printf '    %s\n' "$(c 2 "would remove: $p")"
   else rm -rf --one-file-system -- "$p"; ok "removed $p"; fi; done; }
 size() { du -sh "$1" 2>/dev/null | cut -f1; }
 yget() { python3 -I -c 'import sys,yaml
@@ -92,12 +98,14 @@ SVC="" DBD="" HOST="" MODE=""
 for f in "$ETCWEB/worker.yaml" "$ETCWEB/web.yaml"; do
   [[ -z $DBD && -f $f ]] && { d=$(yget "$f" db); [[ -n $d ]] && DBD=$(dirname "$d"); }
 done
-[[ -n $DBD && -d $DBD ]] && SVC=$(stat -c %U "$DBD")
+SVC=$(sed -n 's/^User=//p' /etc/systemd/system/n8web-web.service 2>/dev/null | head -1 || true)     # written by the setup, root only
 if [[ -f $ETCWEB/setup.env && $(stat -c %u "$ETCWEB/setup.env") == 0 ]]; then
   # shellcheck disable=SC1091
   MODE=$(. "$ETCWEB/setup.env"; echo "${MODE:-}"); HOST=$(. "$ETCWEB/setup.env"; echo "${HOST:-}")
   [[ -z $SVC ]] && SVC=$(. "$ETCWEB/setup.env"; echo "${SVC:-}")
 fi
+[[ -z $SVC && -n $DBD && -d $DBD && ! -L $DBD ]] && SVC=$(stat -c %U "$DBD")
+[[ $SVC == root || $SVC == UNKNOWN ]] && SVC=""
 [[ -z $HOST && -f $ETCWEB/web.yaml ]] && HOST=$(python3 -I -c 'import sys,yaml; print(((yaml.safe_load(open(sys.argv[1])) or {}).get("allowed_hosts") or [""])[0])' "$ETCWEB/web.yaml" 2>/dev/null || true)
 [[ -z $DBD && -n $SVC ]] && DBD="$(getent passwd "$SVC" | cut -d: -f6)/.local/share/n8watch-web"
 OUT=$( [[ -f /etc/n8watch/scope.yaml ]] && yget /etc/n8watch/scope.yaml output_dir || true ); OUT=${OUT:-/var/lib/n8watch}
@@ -181,8 +189,8 @@ if (( K_ARCHIVE )); then
   runq systemctl stop n8web-worker n8web-web || true             # consistent database copy
   ITEMS=()
   for p in "$OUT" /var/lib/nightwatch "$DBD" "$LOGD" /etc/n8watch "$ETCWEB"; do [[ -n $p && -e $p ]] && ITEMS+=("${p#/}"); done
-  EXCL=(--exclude='creds.env*' --exclude='*.key' --exclude='*.key.bak-*' --exclude='oidc-secrets.conf*' --exclude='accounts.json*'
-        --exclude='siem-spool.jsonl' --exclude='renew' --exclude='*.lock')
+  EXCL=(--exclude='creds.env*' --exclude='*.key' --exclude='*.key.bak-*' --exclude='*.key.new' --exclude='oidc-secrets.conf*' --exclude='accounts.json*'
+        --exclude='siem-spool.jsonl' --exclude='mail-password*' --exclude='renew' --exclude='*.lock')
   if (( DRY )); then hint "would write $ARCHIVE from: ${ITEMS[*]/#//} (without passwords, keys, secrets, local accounts)"
   else
     ( umask 077; tar -C / "${EXCL[@]}" -czf "$ARCHIVE" "${ITEMS[@]}" )
@@ -196,8 +204,10 @@ fi
 #  2  Services, timers, scan jobs
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 title "Services and timers"
-for s in $SCOPES; do run systemctl stop "$s" || true; done
 for u in "${UNITS[@]}"; do runq systemctl disable --now "$u" || true; done
+# only now, with the worker stopped, no further job can start
+SCOPES=$(systemctl list-units --plain --no-legend --all 'n8web-job-*.scope' 2>/dev/null | awk '{print $1}' || true)
+for s in $SCOPES; do run systemctl stop "$s" || true; done
 for u in "${UNITS[@]}"; do rm_path "/etc/systemd/system/$u"; done
 run systemctl daemon-reload || true
 runq systemctl reset-failed 'n8web-*' 'n8watch-*' || true
@@ -243,7 +253,8 @@ fi
 if (( K_CONF )); then
   title "Secrets and configuration"
   shred_rm /etc/n8watch/creds.env /etc/n8watch/creds.env.* /etc/nightwatch/creds.env
-  shred_rm "$ETCWEB"/tls/*.key "$ETCWEB"/tls/*.key.bak-* "$ETCWEB"/tls/renew/*.key "$ETCWEB"/sso/oidc-secrets.conf "$ETCWEB"/sso/*.new
+  shred_rm "$ETCWEB"/tls/*.key "$ETCWEB"/tls/*.key.bak-* "$ETCWEB"/tls/renew/*.key "$ETCWEB"/sso/oidc-secrets.conf "$ETCWEB"/sso/*.new "$ETCWEB"/mail-password "$ETCWEB"/mail-password.new \
+    "$ETCWEB"/mail-m365.key "$ETCWEB"/mail-m365.key.new
   rm_path /etc/n8watch /etc/nightwatch "$ETCWEB"
 fi
 
@@ -315,6 +326,8 @@ info "Outside this machine, if you no longer need them:"
 info "  • ${B}audit account${R} in Active Directory: disable it or change its password (it was stored on this machine)"
 [[ -n $HOST ]] && info "  • ${B}server certificate${R} for $HOST: revoke it at your CA; remove the DNS record"
 info "  • ${B}Entra ID${R}: delete the client secret and the app registration n8watch (if you used Microsoft sign-in)"
+info "  • ${B}mail setup${R}: with Microsoft 365 delete the app registration n8watch mail (and its role in Exchange Online), with SMTP the"
+info "    sign-in at the mail server"
 info "  • ${B}SIEM / IPS${R}: remove the scanner IP from the known scanners and the syslog source list"
 info "  • ${B}firewall${R} rules for this machine on your network firewall"
 hint "Shredding cannot guarantee removal on SSDs, thin-provisioned or snapshotted disks – for a VM the safest"

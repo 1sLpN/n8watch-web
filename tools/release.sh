@@ -14,7 +14,7 @@ while (($#)); do case $1 in
   *) echo "unknown option $1"; exit 2;; esac; shift; done
 [[ $MODE == stable && -n $SKIP ]] && { echo "[-] --skip is only allowed with --dev"; exit 2; }
 SHA=$(git rev-parse --short HEAD)
-OUT=${OUT:-/tmp/$NAME-$SHA.zip}
+OUT=${OUT:-$(mktemp -d)/$NAME-$SHA.zip}      # own folder: nobody else can prepare the names in it
 [[ $MODE == dev ]] && OUT=${OUT%.zip}-dev.zip
 LOG="$OUT.gates.txt"; : > "$LOG"
 N8W="$PWD/core"; [[ -f $N8W/scripts/n8watch.py ]] || { echo "[-] core/ missing"; exit 1; }
@@ -34,12 +34,12 @@ need() { command -v "$1" >/dev/null || { echo "$1 not installed"; return 1; }; }
 echo "$NAME $SHA – $MODE build $(date -Iseconds)" | tee -a "$LOG"
 gate clean        bash -c '[[ -z $(git status --porcelain) ]] || { git status --short; exit 1; }'
 gate lockfile     bash -c 'test -s requirements.lock && grep -q -- "--hash=sha256:" requirements.lock && ! grep -vE "^\s*(#|$|--hash|\\\\)" requirements.lock | grep -vE "==[^ ]+ *\\\\?$"' 
-gate secrets      bash -c '! git grep -nIE -- "-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[bap]-[A-Za-z0-9-]{10,}" -- ":!tools/release.sh"'
-[[ -n $FORBID ]] && gate names bash -c "! git grep -nIiE -- \"\$1\" -- ':!tools/release.sh'" _ "$FORBID"
+gate secrets      bash -c 'git grep -nIE -- "-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[bap]-[A-Za-z0-9-]{10,}" -- ":!tools/release.sh"; [[ $? -eq 1 ]]'
+[[ -n $FORBID ]] && gate names bash -c "git grep -nIiE -- \"\$1\" -- ':!tools/release.sh'; [[ \$? -eq 1 ]]" _ "$FORBID"
 gate gitleaks     bash -c 'command -v gitleaks >/dev/null || { echo "gitleaks not installed"; exit 1; }; gitleaks detect --no-banner --redact -s .'
 gate pip-audit    bash -c 'command -v pip-audit >/dev/null || { echo "pip-audit not installed"; exit 1; }; pip-audit --progress-spinner off -r requirements.lock'
 gate core-pip-audit bash -c 'command -v pip-audit >/dev/null || { echo "pip-audit not installed"; exit 1; }; pip-audit --progress-spinner off -r core/requirements.lock'
-gate core-tests          python3 core/tests/selftest.py --html /tmp/n8watch-release-selftest.html
+gate core-tests          python3 core/tests/selftest.py --html "$LOG.selftest.out"
 gate core-security-tests bash -c '[[ $EUID -eq 0 ]] || { echo "needs root (sudo)"; exit 1; }; python3 core/tests/security_test.py'
 gate tests               python3 tests/selftest.py --n8watch "$N8W"
 gate security-tests      bash -c '[[ $EUID -eq 0 ]] || { echo "needs root (sudo)"; exit 1; }; python3 -I tests/security_test.py --n8watch "$1"' _ "$N8W"
@@ -50,7 +50,8 @@ if [[ $MODE == stable ]] || ! skipped sbom; then
 fi
 if ((fail)); then echo "[-] release blocked – see $LOG and $LOG.<gate>.out" | tee -a "$LOG"; exit 1; fi
 rm -f "$LOG".*.out 2>/dev/null || true
-git archive --format=zip --prefix="$NAME/" -o "$OUT" HEAD
+git archive --format=zip --prefix="$NAME/" -o "$OUT" HEAD && python3 -I -m zipfile -t "$OUT" >/dev/null \
+  || { rm -f "$OUT"; echo "[-] the archive could not be written – no release" | tee -a "$LOG"; exit 1; }
 # bind the evidence to the archive: commit, tree and archive hash in the gate log; one SHA256SUMS for all files
 { echo "commit   $(git rev-parse HEAD)"; echo "tree     $(git rev-parse HEAD^{tree})"
   echo "archive  sha256:$(sha256sum "$OUT" | cut -d' ' -f1)  $(basename "$OUT")"

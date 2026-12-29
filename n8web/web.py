@@ -7,6 +7,7 @@ import ipaddress
 import os
 import re
 import json
+import threading
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -22,7 +23,7 @@ from . import config, db, importer
 
 HERE = Path(__file__).resolve().parent
 STATUS_LABEL = {"OPEN": "Open", "REVIEW": "Review", "RESOLVED": "No finding", "INFO": "Info", "MANUAL": "Manual",
-                "NOT_CHECKED": "Not checked", "ERROR": "Error"}
+                "NOT_CHECKED": "Not checked", "ERROR": "Error", "OFF": "Off", "OFF_OPEN": "Off, was open"}
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 GROUP_COLOR = {"relay": "#57b8ff", "ad": "#b48cff", "plain": "#56e0bf", "surface": "#ffd23f"}
 CELL = {"O": ("open", "open"), "P": ("review", "review"), "I": ("info", "info"), "B": ("ok", "not affected"),
@@ -94,13 +95,13 @@ def create_app(cfg: dict) -> FastAPI:
     except (OSError, PermissionError) as ex:
         raise SystemExit(f"[-] database not writable: {cfg['db']} ({ex}) – run the import once with sudo, it hands the file over")
     con = db.connect(cfg["db"], readonly=True)          # all reads
-    _w: dict = {}
+    _w = threading.local()
 
     def wcon():
-        """Separate read-write connection, only for marks and the audit log."""
-        if "c" not in _w:
-            _w["c"] = db.connect(cfg["db"])
-        return _w["c"]
+        """Separate read-write connection, only for marks and the audit log; one per thread, so transactions never mix."""
+        if not hasattr(_w, "c"):
+            _w.c = db.connect(cfg["db"])
+        return _w.c
     from . import auth as A
     mode = str(cfg.get("auth") or "local")
     if mode not in ("local", "entra", "signin"):
@@ -123,6 +124,7 @@ def create_app(cfg: dict) -> FastAPI:
     OPEN = ("/login", "/logo.png", "/favicon.ico")  # reachable without signing in
     _su = str(cfg.get("source_url") or "")
     SOURCE_URL = _su if re.fullmatch(r"https?://[^\s\"'<>]+", _su) else ""   # AGPL-3.0 §13 note at the page bottom
+    VERSION = config.version()                       # shown to signed-in users only, never on the sign-in page
     LEVEL = {"viewer": 1, "analyst": 2, "operator": 3}
     secure_cookies = mode != "local"
     # AUD-011: the CSRF cookie is __Host- (Secure, no Domain, path /) and bound to the sign-in: token = random part +
@@ -160,6 +162,34 @@ def create_app(cfg: dict) -> FastAPI:
     def set_csrf(resp, tok: str) -> None:
         resp.set_cookie(CSRF, tok, httponly=True, samesite="strict", path="/", secure=secure_cookies)
 
+    def flash_mac(msg: str, err: str) -> str:
+        import hmac as _h
+        return _h.new(_csrf_key, f"flash|{len(msg)}|{msg}|{err}".encode(), "sha256").hexdigest()[:32]
+
+    def flash(request) -> dict:
+        """Message of the last action. It travels in the address, so only one this console wrote itself is shown."""
+        import hmac as _h
+        msg, err, k_ = (request.query_params.get(x, "") for x in ("msg", "err", "k"))
+        ok = k_.isascii() and _h.compare_digest(k_, flash_mac(msg, err))
+        return {"msg": msg[:300], "err": err[:300]} if ok else {"msg": "", "err": ""}
+
+    _signins: dict = {}
+    _signins_lock = threading.Lock()
+
+    def note_signin(ident) -> None:
+        """Every Microsoft sign-in is in the audit log once – whichever page comes first after it."""
+        with _signins_lock:
+            if not ident.session or ident.session in _signins:
+                return
+            if len(_signins) > 5000:
+                for x in sorted(_signins, key=_signins.get)[:2500]:
+                    del _signins[x]
+            with wcon() as c:
+                if c.execute("INSERT OR IGNORE INTO seen_signins VALUES (?,?)", (ident.session, int(time.time()))).rowcount:
+                    c.execute("DELETE FROM seen_signins WHERE at<?", (int(time.time()) - 7 * 86400,))
+                    M.audit(c, cfg, ident.uid, "signin", ident.uid, {"method": "Entra ID", "name": ident.name, "role": ident.role})
+            _signins[ident.session] = time.time()
+
     _seen_ids: dict = {}
 
     def remember_identity(ident) -> None:
@@ -185,6 +215,10 @@ def create_app(cfg: dict) -> FastAPI:
     cat = config.catalog(cfg)
     import changes  # noqa: E402  (n8watch)
     import history  # noqa: E402  (n8watch)
+    import selection as S  # noqa: E402  (n8watch – which checks run)
+    from . import checksel as CS
+    from . import reports as RP
+    from . import views as V
     import report   # noqa: E402  (n8watch – why() explains each affected entry from the raw data)
 
     import inspect
@@ -205,6 +239,18 @@ def create_app(cfg: dict) -> FastAPI:
                        devlabel=lambda k: k.split(":", 1)[-1])
     env.globals.update(titles=titles, CELL=CELL, GROUP_COLOR=GROUP_COLOR,
                        SCHED_LABEL={"discovery": "Discovery", "full": "Full scan", "report": "Weekly report"})
+    # menu: (key, label, address) or (label, [(key, label, address, what it is for)])
+    env.globals["NAV"] = [
+        ("now", "Current state", "/"),
+        ("Results", [("findings", "Findings", "/findings", "All checks and what they found"),
+                     ("devices", "Hosts", "/devices", "Devices and their open findings"),
+                     ("fixes", "Fixes", "/fixes", "Measures and their status")]),
+        ("Scans", [("scans", "Run and schedule", "/scans", "Start a scan, queue, last scans"),
+                   ("checks", "Active checks", "/checks", "Which checks run at all"),
+                   ("profiles", "Scan profiles", "/profiles", "Your own selection for single scans")]),
+        ("History", [("trend", "Runs & trend", "/trend", "How the score develops"),
+                     ("archive", "Archive", "/archive", "Weekly snapshots as HTML")]),
+        ("audit", "Audit", "/audit")]
     env.filters['person'] = lambda u: person(u)
 
     async def signed_in(request: Request):
@@ -245,7 +291,9 @@ def create_app(cfg: dict) -> FastAPI:
                     "SELECT 1 FROM revoked_sessions WHERE session=? AND until>=?", (ident.session, int(time.time()))).fetchone():
                 ident = None                          # signed out: this sign-in's token no longer counts
         if ident is None and use_accounts:
-            hit = await run_in_threadpool(AC.session_user, acct_store, request.cookies.get(AC.COOKIE, ""))
+            # the job log is fetched by the page itself: an open page alone does not keep a session alive
+            polling = bool(re.fullmatch(r"/scans/\d+/log", request.scope["path"]))
+            hit = await run_in_threadpool(AC.session_user, acct_store, request.cookies.get(AC.COOKIE, ""), None, not polling)
             if hit:
                 ident = A.Identity(f"local:{hit[0]}", LEVEL.get(hit[1], 1), ["local-account"])
         if ident is None:
@@ -262,6 +310,7 @@ def create_app(cfg: dict) -> FastAPI:
         request.state.ident = ident
         if ident.uid.startswith("entra:"):
             await run_in_threadpool(remember_identity, ident)
+            await run_in_threadpool(note_signin, ident)
         return await call_next(request)
 
     @app.exception_handler(A.Forbidden)
@@ -280,7 +329,9 @@ def create_app(cfg: dict) -> FastAPI:
         script = f"'nonce-{nonce}'" if nonce else "'self'"
         resp.headers.update({
             "Content-Security-Policy": f"default-src 'self'; script-src {script}; style-src 'self' 'unsafe-inline'; "
-                                       "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                                       "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                                       # sign-out is a form; its redirects end at Microsoft
+                                       + (" https://login.microsoftonline.com" if use_entra else ""),
             "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
             "Cache-Control": "no-store"})
         return resp
@@ -345,6 +396,9 @@ def create_app(cfg: dict) -> FastAPI:
 
     def findings(rid):
         fs = {f["fid"]: dict(f) for f in q("SELECT * FROM findings WHERE run_id=?", rid)}
+        for f in (data(rid) or {}).get("findings", []):
+            if f.get("off") and f["id"] in fs:
+                fs[f["id"]]["status"] = S.shown(f)
         ids = order + sorted(set(fs) - set(order))
         return [dict(fs.get(i) or {"fid": i, "status": None, "n_affected": 0, "points": 0}, title=titles.get(i, i))
                 for i in ids]
@@ -355,7 +409,8 @@ def create_app(cfg: dict) -> FastAPI:
         html = env.get_template(name).render(request=request, nav=ctx.pop("nav", ""), last_import=last,
                                              project=meta("project", ""), csrf=token, me=request.state.ident.name,
                                              ident=request.state.ident, sso=mode != "local", logout=logout_url(request), today=M.today(),
-                                             max_days=cfg.get("max_accept_days") or 365, source_url=SOURCE_URL, **ctx)
+                                             max_days=cfg.get("max_accept_days") or 365, source_url=SOURCE_URL,
+                                             version=VERSION, flash=flash(request), **ctx)
         resp = HTMLResponse(html, status_code=status_code)
         set_csrf(resp, token)
         return resp
@@ -386,8 +441,8 @@ def create_app(cfg: dict) -> FastAPI:
         return "/scans?" + urlencode({"t": ",".join(targets), "s": ",".join(st), "note": note})
 
     # ---- report pages (rendered by n8watch itself, so they look exactly like the HTML report) ----------------
-    LINKS = [("Current state", "/"), ("Runs & trend", "/trend"), ("Findings", "/findings"), ("Hosts", "/devices"),
-             ("Scans", "/scans"), ("Fixes", "/fixes"), ("Archive", "/archive"), ("Audit", "/audit")]
+    def nav_html(active):
+        return str(env.get_template("nav.html").render(nav=active))
 
     def report_cfg():
         st = importer.status_file(cfg["db"])
@@ -401,17 +456,17 @@ def create_app(cfg: dict) -> FastAPI:
                             "other_ips": [x for x in json.loads(r["ips"] or "[]") if x != r["ip"]]}
         return inv
 
-    def report_html(html, active="/"):
+    def report_html(html, scripts=()):
         import secrets
         nonce = secrets.token_urlsafe(16)
         html = html.replace("<script>", f'<script nonce="{nonce}">')
-        # same tabs as every other page: hide the report's own jump links, mark the active tab
-        tabs_css = ('<style>.topbar .nav:not(:last-of-type),.topbar .navsep{display:none}'
-                    '.topbar .nav:last-of-type{display:flex!important}'
-                    '.topbar .nav a{padding:6px 10px;border-radius:6px;border-bottom:2px solid transparent}'
-                    f'.topbar .nav a[href="{active}"]{{color:var(--ink);background:rgba(255,255,255,.06);'
-                    'border-bottom-color:var(--accent)}</style>')
-        html = html.replace("</head>", tabs_css + "</head>", 1)
+        # same menu as every other page: hide the report's own jump links
+        if '<nav class="nav" aria-label="Main">' in html:
+            html = html.replace("</head>", '<style>.topbar .nav:not([aria-label]){display:none}.topbar .nav[aria-label]{display:flex!important}'
+                                '</style><link rel="stylesheet" href="/static/nav.css"></head>', 1)
+            html = html.replace("</body>", f'<script nonce="{nonce}" src="/static/nav.js"></script></body>', 1)
+        if scripts:
+            html = "".join([html[:(cut := html.rindex("</body>"))], *(f'<script nonce="{nonce}" src="{x}"></script>' for x in scripts), html[cut:]])
         resp = HTMLResponse(html)
         resp.headers["X-Report-Nonce"] = nonce            # picked up by the header middleware
         return resp
@@ -429,8 +484,33 @@ def create_app(cfg: dict) -> FastAPI:
         base = con.execute("SELECT id, started, sha256 FROM runs WHERE id=?", (fr[-1],)).fetchone()
         rcs = rechecks_after(base["started"])
         shas = tuple(con.execute("SELECT sha256 FROM runs WHERE id=?", (x,)).fetchone()[0] for x in rcs)
-        ms = tuple(con.execute("SELECT COUNT(*), MAX(id), MAX(revoked_at) FROM marks").fetchone())
-        return (base["id"], tuple(rcs), base["sha256"], shas, ms, M.today(), R.signature(con), meta("last_import"))
+        ms = tuple(con.execute("SELECT COUNT(*), MAX(id), MAX(revoked_at), COUNT(revoked_at) FROM marks").fetchone())
+        return (base["id"], tuple(rcs), base["sha256"], shas, ms, M.today(), R.signature(con), meta("last_import"),
+                CS.signature(con) + json.dumps(CS.core_checks(con), sort_keys=True))
+
+    @lru_cache(maxsize=4)
+    def _selection(_sig, last_id):
+        return CS.state(con, order, data(last_id) if last_id else None)
+
+    def selection_now():
+        """Base selection as saved: which checks are active, what is off and why."""
+        k_ = current_key()
+        return _selection(k_[8] if k_ else CS.signature(con) + str(CS.core_checks(con)), k_[0] if k_ else None)
+
+    def was_open(sel):
+        """{finding: {status, n, as_of}} – last result of the checks that are switched off."""
+        out = {}
+        for fid, o in sel["off"].items():
+            r_ = sel["rows"].get(fid)
+            if o["src"] == "console" and r_ and r_["was"]:
+                out[fid] = json.loads(r_["was"])
+                continue
+            x = con.execute("SELECT f.status, f.n_affected, r.started FROM findings f JOIN runs r ON r.id=f.run_id WHERE f.fid=? "
+                            "AND r.profile='full' AND f.status IN ('OPEN','REVIEW','RESOLVED','INFO') ORDER BY r.started DESC LIMIT 1",
+                            (fid,)).fetchone()
+            if x:
+                out[fid] = {"status": x["status"], "n": x["n_affected"], "as_of": x["started"]}
+        return out
 
     @lru_cache(maxsize=16)
     def known_state(sid, upto):
@@ -439,7 +519,9 @@ def create_app(cfg: dict) -> FastAPI:
         f = run_row(sid)
         rcs = [r["id"] for r in q("SELECT id FROM runs WHERE profile='test' AND started>? AND started<? ORDER BY started, id",
                                   f["started"], upto)]
-        return state.merge(data(sid), [data(x) for x in rcs], cat["findings"])["data"]
+        fr = full_runs()
+        return state.fill_off(state.merge(data(sid), [data(x) for x in rcs], cat["findings"])["data"],
+                              (data(x) for x in reversed(fr[:fr.index(sid)][-26:])))
 
     @lru_cache(maxsize=4)
     def carried_base(base_id, _rsig, _imp):
@@ -489,6 +571,11 @@ def create_app(cfg: dict) -> FastAPI:
         m["carried"] = {k: v for k, v in cb["carried"].items() if k in reached}
         m["cnotes"] = carry_notes(m, m["carried"])
         R.strip(m["data"], R.active(con), m["ckey"])             # removed in the console (also when seen now)
+        sel = selection_now()                                    # switched-off checks: "off", never fixed, no points
+        was = was_open(sel)
+        m["data"] = CS.mask(m["data"], sel, was)
+        m["ckey"] = {fk: v for fk, v in m["ckey"].items() if fk[0] not in sel["off"]}
+        m["carried"] = {k_: v for k_, v in m["carried"].items() if k_ in set(m["ckey"].values())}
         act = M.active(con)
         eff, notes, mcnt = M.apply(m["data"], act, m["ckey"])
         sc = scoring.score(eff.get("findings", []), {"findings": cat["findings"]}, report_cfg())
@@ -496,7 +583,7 @@ def create_app(cfg: dict) -> FastAPI:
         ret = R.active(con)
         H = hosts.build(m, sc_raw, q("SELECT * FROM devices"), titles, M.finder(act), ret, int(cfg.get("long_unseen_days") or 30))
         return {"m": m, "sc": sc, "hosts": H, "eff": eff, "notes": notes, "mcnt": mcnt, "marks": act, "retired": ret,
-                "carried_data": cb["data"]}
+                "carried_data": cb["data"], "sel": sel}
 
     @lru_cache(maxsize=4)
     def previous_state(key):
@@ -512,11 +599,13 @@ def create_app(cfg: dict) -> FastAPI:
         rcs = [r["id"] for r in q("SELECT id FROM runs WHERE profile='test' AND started>? AND started<? ORDER BY started, id",
                                   run_row(pid)["started"], run_row(key[0])["started"])]
         m = state.merge(cb["data"], [data(x) for x in rcs], cat["findings"], ckey=cb["ckey"])
-        eff, _n, _c = M.apply(m["data"], M.active(con), m["ckey"])
+        sel = selection_now()
+        eff, _n, _c = M.apply(CS.mask(m["data"], sel, was_open(sel)), M.active(con), m["ckey"])
         return {"f": {f["id"]: f for f in eff.get("findings", [])}, "data": eff}
 
     @lru_cache(maxsize=8)
-    def now_html(key, static=False):
+    def now_html(key, static=False, view=""):
+        """view: JSON {name, scope, ids, nets, blocks} – the page filtered and arranged by a view (views.py)."""
         import copy
         base_id, rc_ids = key[0], list(key[1])
         base = data(base_id)
@@ -532,18 +621,131 @@ def create_app(cfg: dict) -> FastAPI:
             labels.append(f"{ev['when']} ({len(ev['reached'])}/{len(ev['targets']) or len(ev['reached'])} reached)")
         rc = {fid: M.compact(list(m["rc"].get(fid, [])) + list(m["cnotes"].get(fid, [])) + list(cs["notes"].get(fid, [])))
               for fid in set(m["rc"]) | set(m["cnotes"]) | set(cs["notes"])}
-        live = {"as_of": m["as_of"], "base": base.get("started"), "rechecks": labels, "rc": rc, "links": [] if static else LINKS,
+        live = {"as_of": m["as_of"], "base": base.get("started"), "rechecks": labels, "rc": rc, "nav": "" if static else nav_html("now"),
+                "version": "" if static else VERSION,
                 "prev_label": f"Full run {_dt(base.get('started'), '%d %b %H:%M')}"}
+        if view:
+            v_ = json.loads(view)
+            live["view"] = {**v_, "nets": [ipaddress.ip_network(x) for x in v_["nets"]], "all_url": "/?v=all"}
         ref = cs["carried_data"]                         # compare with the base run incl. the carried entries
         return report.render(cur, {"findings": cat["findings"]}, ref, [ref] + rcs, report_cfg(),
                              title="Current state – latest result per device and check", history=hist, live=live)
 
+    # ---- own views of the current state ----------------------------------------------------------------------
+    def sev_of():
+        import scoring  # n8watch
+        return {f["id"]: scoring.meta(f)[1] for f in cat["findings"]}
+
+    def known_nets(k) -> list[tuple]:
+        """Networks (/24) with devices in the current state -> [(network, hosts)]"""
+        n: dict = {}
+        for ip in current(k)["eff"].get("hosts", {}):
+            try:
+                net = ipaddress.ip_network(f"{ip}/24", strict=False)
+            except ValueError:
+                continue
+            n[net] = n.get(net, 0) + 1
+        return [(str(x), c) for x, c in sorted(n.items())]
+
+    def view_page(request, k, cur_=None, form=None, new=False, err="", status_code=200):
+        """The current state through a view. cur_: saved view, None = everything; form: the edit panel is open with this draft."""
+        ident = request.state.ident
+        profs = {p["id"]: p for p in CS.profiles(con)}
+        shown = form or cur_
+        vjson = ""
+        if shown:
+            sp = shown["spec"]
+            ids, scope_ = V.resolve(sp, order, sev_of(), profs)
+            vjson = json.dumps({"name": shown["name"] or "New view", "scope": scope_, "ids": sorted(ids), "nets": sp["nets"],
+                                "blocks": [b for b in sp["order"] if b in sp["show"]]})
+        html = now_html(k, False, vjson)
+        token = csrf_token(request)
+        nets = known_nets(k) if form else []
+        ctx = dict(csrf=token, views=V.visible(con, ident.uid), cur=cur_, form=form, new=new, err=err, start=V.start(con, ident.uid),
+                   me=ident.uid, analyst=ident.can("mark"), can_edit=bool(cur_) and V.may_change(cur_, ident.uid, ident.can("mark")),
+                   topics=S.TOPICS, profs=list(profs.values()), nets=nets, more_nets=[x for x in (form or {"spec": {"nets": []}})["spec"]["nets"]
+                                                                                     if x not in {n[0] for n in nets}],
+                   blocks=dict(report.VIEW_BLOCKS), msg=flash(request)["msg"], qerr=flash(request)["err"])
+        bar = env.get_template("viewbar.html").render(**ctx)
+        if form:
+            html = html.replace("<main>", f'<main class="wide">{bar}<div class="vrow"><div class="vmain">', 1)
+            head, tail = html.rsplit("</main>", 1)
+            html = head + "</div>" + env.get_template("viewedit.html").render(**ctx) + "</div></main>" + tail
+        else:
+            html = html.replace("<main>", "<main>" + bar, 1)
+        html = html.replace("</head>", '<link rel="stylesheet" href="/static/views.css"></head>', 1)
+        resp = report_html(html, ["/static/views.js"])
+        resp.status_code = status_code
+        set_csrf(resp, token)
+        return resp
+
     @app.get("/", response_class=HTMLResponse)
-    def now_page(request: Request):
+    def now_page(request: Request, v: str = "", edit: int = 0):
         k = current_key()
         if not k:
             return empty(request)
-        return report_html(now_html(k))
+        uid = request.state.ident.uid
+        if v == "new":
+            draft = {"name": "", "shared": 0, "spec": V.clean({})}
+            if edit:
+                draft = view_draft(request)
+            return view_page(request, k, None, draft, new=True)
+        if v and v != "all":
+            cur_ = V.get(con, uid, V.number(v))
+            if not cur_:
+                raise HTTPException(404, "view not found")
+        else:
+            cur_ = None if v == "all" else V.get(con, uid, V.start(con, uid))
+        if edit and cur_ and V.may_change(cur_, uid, request.state.ident.can("mark")):
+            return view_page(request, k, cur_, view_draft(request) if edit == 2 else {**cur_, "start": V.start(con, uid) == cur_["id"]})
+        return view_page(request, k, cur_)
+
+    def view_draft(request, form=None, lists=None) -> dict:
+        """What is entered in the edit panel right now (preview, nothing is saved)."""
+        if form is None:
+            qp = request.query_params
+            lists = {x: qp.getlist(x) for x in qp}
+            form = {x: v_[0] for x, v_ in lists.items()}
+        return {"name": V._clean(form.get("name"), 60), "shared": int(form.get("who") == "all"), "start": bool(form.get("start")),
+                "spec": V.from_form(form, lists), "src": form.get("src")}
+
+    @app.post("/views")
+    async def view_save(request: Request):
+        form = await _form(request)
+        ident = request.state.ident
+        user = who(request, "view")
+        vid = V.number(form.get("id")) or None
+        from starlette.concurrency import run_in_threadpool        # other requests go on meanwhile
+        try:
+            new_ = await run_in_threadpool(V.save, wcon(), cfg, user, ident.can("mark"), form, request.state.form_lists, vid)
+        except V.ViewError as ex:                                    # keep what was entered
+            k = current_key()
+            if not k:
+                raise HTTPException(400, str(ex)) from ex
+            err_ = str(ex)
+            return await run_in_threadpool(lambda: view_page(request, k, V.get(con, user, vid) if vid else None, view_draft(
+                request, form, request.state.form_lists), new=vid is None, err=err_, status_code=400))
+        return _back({"back": f"/?v={new_}"}, msg="view saved")
+
+    @app.post("/views/start")
+    async def view_start(request: Request):
+        """Which view opens first for this person (0 = everything)."""
+        form = await _form(request)
+        user = who(request, "view")
+        vid = V.number(form.get("id"))
+        if vid and not V.get(con, user, vid):
+            raise HTTPException(404, "view not found")
+        V.set_start(wcon(), user, vid)
+        return _back({"back": f"/?v={vid or 'all'}"}, msg="opens first for you from now on")
+
+    @app.post("/views/{vid}/delete")
+    async def view_delete(request: Request, vid: int):
+        await _form(request)
+        try:
+            name = V.delete(wcon(), cfg, who(request, "view"), request.state.ident.can("mark"), vid)
+        except V.ViewError as ex:
+            return _back({"back": "/?v=all"}, err=str(ex))
+        return _back({"back": "/?v=all"}, msg=f"view {name} deleted – no finding was changed")
 
     @app.get("/report/{rid}", response_class=HTMLResponse)
     def report_page(rid: str):
@@ -556,12 +758,12 @@ def create_app(cfg: dict) -> FastAPI:
         d = dict(d, inventory=inventory_for(rid, d))
         html = report.render(d, {"findings": cat["findings"]}, prev, [d], report_cfg(),
                              title=("Re-check " if r["profile"] == "test" else "Run ") + rid, history=hist,
-                             live={"links": LINKS})
-        return report_html(html, "/trend")
+                             live={"nav": nav_html("trend"), "version": VERSION})
+        return report_html(html)
 
     # ---- HTML archive: one self-contained file per full run + a weekly snapshot of the current state ----------
     adir = Path(cfg["db"]).parent / "archive"
-    ANAME = re.compile(r"^(weekly/\d{4}-W\d{2}|runs/[0-9A-Za-z_.-]+)\.html$")
+    ANAME = re.compile(r"^(weekly/\d{4}-W\d{2}|runs/[0-9A-Za-z_.-]+|reports/\d{1,9}-\d{4}-\d{2}-\d{2})\.html$")
 
     def run_report_static(rid):
         r = run_row(rid)
@@ -605,6 +807,164 @@ def create_app(cfg: dict) -> FastAPI:
         return out
     app.state.archive_tick = archive_tick
 
+    # ---- weekly report of a scan profile (reports.py) ----------------------------------------------------------
+    def state_at(key, upto: str):
+        """The current state as it was at a point in time: the last full run before it plus its re-checks, with today's
+        selection and marks – so only real changes of the network count. None = no full run before it."""
+        from . import state
+        fr = [x for x in full_runs() if run_row(x)["started"] < upto]
+        if not fr:
+            return None
+        cb = carried_base(fr[-1], key[6], key[7])
+        rcs = [r["id"] for r in q("SELECT id FROM runs WHERE profile='test' AND started>? AND started<? ORDER BY started, id",
+                                  run_row(fr[-1])["started"], upto)]
+        m = state.merge(cb["data"], [data(x) for x in rcs], cat["findings"], ckey=cb["ckey"])
+        sel = selection_now()
+        return M.apply(CS.mask(m["data"], sel, was_open(sel)), M.active(con), m["ckey"])[0]
+
+    def report_data(pid: int, parts=None, now=None) -> dict | None:
+        """What the report of a scan profile (0 = full scan) contains. Only its checks and targets, from the current state."""
+        k = current_key()
+        p = CS.profile(con, pid) if pid else {"name": "Full scan", "checks": order, "targets": []}
+        if not k or not p:
+            return None
+        now = (now or datetime.now()).astimezone()
+        cs = current(k)
+        eff, points = cs["eff"], cs["sc"]["findings"]
+        nets = [ipaddress.ip_network(x, strict=False) for x in p["targets"]]
+        sel_ = [f for f in eff.get("findings", []) if f["id"] in p["checks"] and not f.get("off")]
+        inside = lambda xs: [x for x in xs if report._entry_in(x, nets)]  # noqa: E731
+        ident_ = changes.idents(eff)
+        sev = sev_of()
+
+        def host(ip):
+            return (ident_.get(ip) or ("", ""))[0]
+        opened, review, unchecked, per_host = [], 0, 0, {}
+        for f in sel_:
+            if f.get("status") in ("NOT_CHECKED", "ERROR", None):
+                unchecked += 1
+            if f.get("status") not in ("OPEN", "REVIEW"):
+                continue
+            aff = inside(f.get("affected") or [])
+            if f.get("affected") and not aff:
+                continue                                         # only outside the targets of the profile
+            if f["status"] == "REVIEW":
+                review += 1
+            else:
+                opened.append({"fid": f["id"], "title": titles.get(f["id"], f["id"]), "sev": sev.get(f["id"], ""), "aff": aff,
+                               "points": (points.get(f["id"]) or {}).get("points") or 0})
+                for x in aff:
+                    ip = None if x.startswith("AD: ") else importer.IP_RE.search(x)
+                    kh = ip.group(1) if ip else x
+                    h = per_host.setdefault(kh, {"name": host(kh) if ip else x, "ip": kh if ip else "", "fids": set()})
+                    h["fids"].add(f["id"])
+        rank = {x: i for i, x in enumerate(("critical", "high", "medium", "low", "info"))}
+        opened.sort(key=lambda f: (rank.get(f["sev"], 9), -f["points"], f["fid"]))
+        # last scan that covered this profile: its own last run or the last full run
+        starts = [_parse(run_row(k[0])["started"])]
+        if pid:
+            r = con.execute("SELECT MAX(r.started) t FROM jobs j JOIN runs r ON r.id=j.run_id WHERE j.profile_id=? AND j.status='done'", (pid,)).fetchone()
+            starts.append(_parse(r["t"]) if r["t"] else None)
+        scan = max(x.astimezone() for x in starts if x)
+        old = now - scan > timedelta(days=7)
+        diff, why = None, ""
+        if old:
+            why = "Not known, because no scan ran in the last 7 days."
+        else:
+            upto = now - timedelta(days=7)
+            ref = state_at(k, upto.isoformat(timespec="seconds"))
+            if not ref:
+                why = "Not known yet, because there is no full scan from a week ago to compare with."
+            else:
+                since = upto.strftime("%Y-%m-%d")
+                inv = {r["last_ip"]: {"new": (r["first_seen"] or "") > since} for r in q("SELECT last_ip, first_seen FROM devices")}
+                diff = []
+                ids = {f["id"]: f for f in sel_}
+                for r in (changes.compare({**eff, "inventory": inv}, ref) or {}).get("rows", []):
+                    if r["id"] not in ids:
+                        continue
+                    new_ = inside(r["added"] + r["newdev"]) if ids[r["id"]]["status"] in ("OPEN", "REVIEW") else []
+                    fix_ = inside(r["fix"]) if r["p"] in ("OPEN", "REVIEW") else []
+                    if new_ or fix_:
+                        diff.append({"fid": r["id"], "title": titles.get(r["id"], r["id"]), "new": new_, "fixed": fix_})
+        ms = meta("mitigation_status", {}) or {}
+        seen_, fixes = set(), []
+        openf = {f["fid"] for f in opened}
+        for f in opened:
+            for mid in miti_of.get(f["fid"], []):
+                if mid not in seen_ and mid in cat["mitigations"] and (ms.get(mid) or {}).get("status") != "accepted":
+                    seen_.add(mid)
+                    mm = cat["mitigations"][mid]
+                    fixes.append({"id": mid, "title": mm.get("title") or mid, "where": mm.get("where") or "",
+                                  "fids": [x for x in mm.get("findings") or [] if x in openf]})
+        y, w, _d = now.isocalendar()
+        return {"pid": pid, "name": p["name"], "date": now.strftime("%Y-%m-%d"), "made": now.strftime("%Y-%m-%d %H:%M"), "week": f"{y}-W{w:02d}",
+                "n_checks": len(sel_), "targets": ", ".join(p["targets"][:6]) + (f" +{len(p['targets']) - 6}" if len(p["targets"]) > 6 else "") or "whole scope",
+                "scan": scan.strftime("%Y-%m-%d %H:%M"), "old": old, "open": opened, "review": review, "unchecked": unchecked,
+                "diff": diff, "diff_why": why, "fixes": fixes[:8], "n_fixes": len(fixes),
+                "hosts": sorted(per_host.values(), key=lambda h: (-len(h["fids"]), h["name"] or h["ip"])),
+                "parts": [(a_, b_) for a_, b_ in RP.PARTS if a_ in (parts or RP.DEFAULTS["parts"])],
+                "nums": {"open": len(opened), "new": None if diff is None else sum(len(x["new"]) for x in diff),
+                         "fixed": None if diff is None else sum(len(x["fixed"]) for x in diff), "hosts": len(per_host)}}
+
+    def report_build(pid: int, parts=None, now=None) -> dict | None:
+        d = report_data(pid, parts, now)
+        if not d:
+            return None
+
+        def store(name: str, html: str) -> str:
+            if not ANAME.match(name):
+                raise ValueError(name)
+            if not (adir / name).exists():                       # written once, like every file of the archive
+                _write(adir / name, html)
+            return name
+        return {"data": d, "html": env.get_template("weekly_mail.html").render(d=d, version=VERSION), "env": env, "store": store}
+    app.state.report_build = report_build
+
+    def report_form(pid: int, name: str, draft: dict | None = None) -> dict:
+        mail = meta("mail", {}) or {}
+        s_ = {**RP.settings(con, pid), **(draft or {})}
+        return {"pid": pid, "name": name, "mail": mail, "s": s_, "last": RP.last(con, pid), "parts": RP.PARTS, "days": CS.DAYS}
+
+    def _report_profile(pid: int) -> str:
+        p = CS.profile(con, pid) if pid else {"name": "Full scan"}
+        if not p:
+            raise HTTPException(404, "profile not found")
+        return p["name"]
+
+    @app.post("/reports/{pid}")
+    async def report_save(request: Request, pid: int):
+        form = await _form(request)
+        user, name = who(request, "operate"), _report_profile(pid)
+        back = {"back": f"/profiles?p={pid or 'full'}"}
+        try:
+            RP.save(wcon(), cfg, user, pid, name, form, request.state.form_lists, meta("mail", {}) or {})
+        except RP.ReportError as ex:
+            return _back(back, err=str(ex))
+        return _back(back, msg="weekly report saved")
+
+    @app.post("/reports/{pid}/test")
+    async def report_test(request: Request, pid: int):
+        await _form(request)
+        user, name = who(request, "operate"), _report_profile(pid)
+        back = {"back": f"/profiles?p={pid or 'full'}"}
+        try:
+            RP.queue_test(wcon(), cfg, user, pid, name, meta("mail", {}) or {})
+        except RP.ReportError as ex:
+            return _back(back, err=str(ex))
+        return _back(back, msg="test e-mail queued – the worker sends it in a few seconds, reload the page to see the result")
+
+    @app.get("/reports/{pid}/preview", response_class=HTMLResponse)
+    def report_preview(request: Request, pid: int):
+        _report_profile(pid)
+        s_ = RP.settings(con, pid)
+        b = report_build(pid, s_["parts"])
+        if not b:
+            return empty(request)
+        body = env.get_template("mail.html").render(d=b["data"], link="#", attach=bool(s_["attach"]), test=False)
+        return render("weekly_preview.html", request, nav="profiles", d=b["data"], s=s_, subject=RP.subject(b["data"]),
+                      mail_html=Markup(body[body.index("<div"):body.rindex("</div>") + 6]), pid=pid)
+
     @app.get("/archive", response_class=HTMLResponse)
     def archive_page(request: Request):
         def ls(sub):
@@ -614,7 +974,9 @@ def create_app(cfg: dict) -> FastAPI:
             return [{"name": f"{sub}/{p.name}", "label": p.stem, "size": p.stat().st_size,
                      "when": datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")}
                     for p in sorted(d_.glob("*.html"), reverse=True)]
-        return render("archive.html", request, nav="archive", weekly=ls("weekly"), runs_=ls("runs"), adir=str(adir),
+        return render("archive.html", request, nav="archive", weekly=ls("weekly"), runs_=ls("runs"), reports_=[
+                          dict(x, prof=(lambda i: "Full scan" if not i else (con.execute("SELECT name FROM profiles WHERE id=?", (i,)).fetchone() or ["deleted profile"])[0])(
+                              int(x["label"].split("-")[0])), label=x["label"].split("-", 1)[1]) for x in ls("reports")], adir=str(adir),
                       enabled=cfg.get("archive", True), wd=["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
                       "Saturday", "Sunday"][int(cfg.get("archive_weekday") or 0) % 7], hour=int(cfg.get("archive_hour") or 0))
 
@@ -629,7 +991,7 @@ def create_app(cfg: dict) -> FastAPI:
         if download:
             return HTMLResponse(html, headers={"Content-Disposition": f'attachment; filename="n8watch-{name.replace("/", "-")}"',
                                                "Content-Security-Policy": "default-src 'none'; sandbox"})
-        return report_html(html, "/trend")
+        return report_html(html)
 
     # ---- sign-in page, local accounts, sign-out ----------------------------------------------------------
     def _next(v) -> str:
@@ -666,24 +1028,32 @@ def create_app(cfg: dict) -> FastAPI:
         form = await _form(request)
         client = (request.headers.get("x-forwarded-for", "").split(",")[-1].strip()      # appended by Apache
                   or (request.client.host if request.client else ""))[:64]
+        def limited(name):
+            if AC.LIMITER.note(client):                 # one entry per client and window, not one per attempt
+                with wcon() as c:
+                    M.audit(c, cfg, f"local:{name or '?'}", "signin.limited", name or "?", {"client": client})
+            return _login_page(request, err="Too many sign-in attempts – try again in a few minutes.",
+                               status_code=429, nxt=form.get("next"))
         if not form.get("ref"):                         # step 1: user + password -> always on to the code step
             try:
                 ref, name = await run_in_threadpool(AC.begin, acct_store, form.get("user", ""),
                                                     form.get("password", ""), None, client)
             except AC.RateLimited as ex:
-                with wcon() as c:
-                    M.audit(c, cfg, f"local:{str(ex) or '?'}", "signin.limited", str(ex) or "?", {"client": client})
-                return _login_page(request, err="Too many sign-in attempts – try again in a few minutes.",
-                                   status_code=429, nxt=form.get("next"))
+                return limited(str(ex))
             return _login_page(request, nxt=form.get("next"), ref=ref, who_=name)
         try:                                            # step 2: the code decides
-            token, user, role = await run_in_threadpool(AC.finish, acct_store, form.get("ref", ""), form.get("code", ""))
+            token, user, role = await run_in_threadpool(AC.finish, acct_store, form.get("ref", ""), form.get("code", ""),
+                                                        None, client)
+        except AC.RateLimited:
+            return limited("")
         except AC.SignInError as ex:
-            with wcon() as c:
-                M.audit(c, cfg, f"local:{ex.user or '?'}", "signin.failed", ex.user or "?", {"reason": str(ex), "client": client})
+            if not isinstance(ex, AC.UnknownStep) or AC.LIMITER.note(client):
+                with wcon() as c:
+                    M.audit(c, cfg, f"local:{ex.user or '?'}", "signin.failed", ex.user or "?", {"reason": str(ex), "client": client})
             return _login_page(request, err="Sign-in failed.", status_code=401, nxt=form.get("next"))
         with wcon() as c:
             M.audit(c, cfg, f"local:{user}", "signin", user, {"method": "local account", "role": role, "client": client})
+        await run_in_threadpool(AC.logout, acct_store, request.cookies.get(AC.COOKIE, ""))       # the session before ends
         resp = RedirectResponse(_next(form.get("next")), status_code=303)
         resp.set_cookie(AC.COOKIE, token, max_age=AC.SESSION_SECONDS, httponly=True, secure=True,
                         samesite="strict", path="/")
@@ -699,9 +1069,6 @@ def create_app(cfg: dict) -> FastAPI:
             raise HTTPException(404)
         if "local-account" in request.state.ident.roles or not request.state.ident.level:
             return RedirectResponse("/login?err=1", status_code=303)
-        ident = request.state.ident
-        with wcon() as c:
-            M.audit(c, cfg, ident.uid, "signin", ident.uid, {"method": "Entra ID", "name": ident.name, "role": ident.role})
         resp = RedirectResponse(_next(next), status_code=303)
         resp.set_cookie("n8last", "entra", max_age=30 * 86400, httponly=True, secure=True, samesite="lax", path="/")
         resp.delete_cookie(CSRF, path="/", secure=secure_cookies, httponly=True, samesite="strict")   # rotate
@@ -717,8 +1084,8 @@ def create_app(cfg: dict) -> FastAPI:
         ident = request.state.ident
         with wcon() as c:
             M.audit(c, cfg, ident.uid or "?", "signout", ident.uid or "?", {"name": ident.name})
+        await run_in_threadpool(AC.logout, acct_store, request.cookies.get(AC.COOKIE, ""))       # also beside a Microsoft one
         if "local-account" in ident.roles:
-            await run_in_threadpool(AC.logout, acct_store, request.cookies.get(AC.COOKIE, ""))
             resp = RedirectResponse("/login", status_code=303)
         elif ident.session:                            # Entra: this sign-in is dead for the console from now on
             with wcon() as c:
@@ -771,7 +1138,9 @@ def create_app(cfg: dict) -> FastAPI:
             cnt.setdefault(row["run_id"], {})[row["status"]] = (row["n"], row["a"] or 0)
         prev_by = {}
         last_full = None
+        changed = {x["id"]: x["sel"] for x in t["runs"]}             # selection of the checks changed since the run before
         for r in reversed(table):
+            r["sel"] = changed.get(r["id"], "")
             r["c"] = cnt.get(r["id"], {})
             r["entries"] = sum(v[1] for k, v in r["c"].items() if k in ("OPEN", "REVIEW"))
             ref = last_full
@@ -780,6 +1149,7 @@ def create_app(cfg: dict) -> FastAPI:
             a, b = _parse(r["started"]), _parse(r["finished"])
             r["runtime"] = _dur(b - a) if a and b else "–"
             d = data(r["id"])
+            r["label"] = (d.get("selection") or {}).get("name") or ""
             r["issue"] = d.get("error") or (f"{len(d.get('incomplete') or {})} steps incomplete" if d.get("incomplete") else "")
             if r["profile"] == "test":
                 r["note"] = f"{len(d.get('live') or [])}/{len(d.get('targets') or []) or len(d.get('live') or [])} reached · " + ", ".join(d.get("steps") or [])
@@ -806,7 +1176,7 @@ def create_app(cfg: dict) -> FastAPI:
                       findings=findings(rid))
 
     @app.get("/findings", response_class=HTMLResponse)
-    def findings_page(request: Request, run: str | None = None):
+    def findings_page(request: Request, run: str | None = None, profile: int = 0):
         if run:                                           # a single stored run, as imported
             r = latest(run)
             p = previous(r)
@@ -825,7 +1195,8 @@ def create_app(cfg: dict) -> FastAPI:
         m, sc = cs["m"], cs["sc"]
         eff = {f["id"]: f for f in cs["eff"].get("findings", [])}
         pst = previous_state(k)
-        pf = {fid: {"n_affected": len(f.get("affected") or [])} for fid, f in (pst["f"] if pst else {}).items()}
+        prof = CS.profile(con, profile) if profile else None
+        pf = {fid: {"n_affected": len(f.get("affected") or []), "status": f.get("status")} for fid, f in (pst["f"] if pst else {}).items()}
         ncar: dict = {}
         for (fid_, e_), _k in m["ckey"].items():
             if e_ in (eff.get(fid_) or {}).get("affected", []):
@@ -840,12 +1211,18 @@ def create_app(cfg: dict) -> FastAPI:
                    "rc": bool(m["rc"].get(fid)), "n_rev": sum(1 for x in notes if x.startswith("✓")),
                    "n_acc": sum(1 for x in notes if x.startswith("⚑")), "n_car": ncar.get(fid, 0)}
             pv = pf.get(fid)
-            row["delta"] = row["n_affected"] - (pv["n_affected"] or 0) if pv else None
+            checked = ("OPEN", "REVIEW", "RESOLVED", "INFO")          # only compare what both states checked
+            row["delta"] = row["n_affected"] - (pv["n_affected"] or 0) if pv and pv["status"] in checked and f.get("status") in checked else None
+            row["status"] = S.shown(f)
+            row["off"] = f.get("off")
+            if prof and fid not in prof["checks"]:
+                continue
             counts[row["status"]] = counts.get(row["status"], 0) + 1
             fs.append(row)
         r = dict(run_row(k[0]), started=m["as_of"])
         return render("findings.html", request, nav="findings", run=r, findings=fs, counts=counts, is_latest=True,
-                      current=True, n_rc=len(k[1]), base=m["base"], n_carried=len(m["carried"]))
+                      current=True, n_rc=len(k[1]), base=m["base"], n_carried=len(m["carried"]), prof=prof,
+                      profiles=CS.profiles(con), sel=cs["sel"])
 
     @app.get("/findings/{fid}", response_class=HTMLResponse)
     def finding_page(request: Request, fid: str):
@@ -901,9 +1278,9 @@ def create_app(cfg: dict) -> FastAPI:
         scope_dom = (sc["findings"].get(fid) or {}).get("scope") == "domain"
         tgts = (cur.get("dcs") or []) if scope_dom else sorted({x["entry"].split()[0].split(":")[0] for x in aff
                                                                   if not x["device"].startswith("x:") and not (x["mark"] and x["mark"]["kind"] == "reviewed")})
-        rurl = recheck_url(tgts, [fid], f"Re-check {fid}")
+        rurl = "" if feff.get("off") else recheck_url(tgts, [fid], f"Re-check {fid}")
         return render("finding.html", request, nav="findings", run=base_r, recheck=rurl, recheck_dom=scope_dom,
-                      f={"fid": fid, "status": feff.get("status"), "n_affected": len(feff.get("affected") or []),
+                      f={"fid": fid, "status": S.shown(feff), "off": feff.get("off"), "was": feff.get("was"), "n_affected": len(feff.get("affected") or []),
                          "points": p.get("points", 0), "calc": p.get("calc", ""), "severity": p.get("severity", ""),
                          "note": fraw.get("note", ""), "method": fraw.get("method", ""), "v": fraw.get("v")},
                       fid=fid, title=titles.get(fid, fid), info=cat["info"].get(fid) or {}, aff=aff,
@@ -912,9 +1289,27 @@ def create_app(cfg: dict) -> FastAPI:
                       mark_hosts=mark_hosts)
 
     # ---- writing: marks -----------------------------------------------------------------------------
+    async def still_signed_in(request: Request) -> None:
+        """The body may arrive long after the sign-in was checked: sign-out, removal or another role count at once."""
+        from starlette.concurrency import run_in_threadpool
+        ident = request.state.ident
+        gone = False
+        if "local-account" in ident.roles:
+            hit = await run_in_threadpool(AC.session_user, acct_store, request.cookies.get(AC.COOKIE, ""), None, False)
+            gone = not hit or f"local:{hit[0]}" != ident.uid
+            if not gone:
+                ident.level = LEVEL.get(hit[1], 1)
+        elif ident.session:
+            gone = bool(con.execute("SELECT 1 FROM revoked_sessions WHERE session=? AND until>=?",
+                                    (ident.session, int(time.time()))).fetchone())
+        if gone:
+            request.state.ident = A.Identity("", 0, ["anonymous"])
+            raise HTTPException(401, "not signed in any more")
+
     async def _form(request: Request) -> dict:
         from urllib.parse import parse_qs, urlparse
         body = (await request.body())[:200000].decode("utf-8", "replace")
+        await still_signed_in(request)
         lists = parse_qs(body, keep_blank_values=True)
         form = {k_: v_[0] for k_, v_ in lists.items()}
         request.state.form_lists = lists               # for fields that repeat (several hosts)
@@ -935,7 +1330,7 @@ def create_app(cfg: dict) -> FastAPI:
             b = "/"
         sep = "&" if "?" in b else "?"
         from fastapi.responses import RedirectResponse
-        return RedirectResponse(b + sep + urlencode(msg), status_code=303)
+        return RedirectResponse(b + sep + urlencode({**msg, "k": flash_mac(msg.get("msg", ""), msg.get("err", ""))}), status_code=303)
 
     @app.post("/marks")
     async def mark_create(request: Request):
@@ -959,6 +1354,8 @@ def create_app(cfg: dict) -> FastAPI:
                     raise M.MarkError(f"unknown host: {bad[0]}")
                 M.check(form.get("fid", ""), form.get("kind", ""), form.get("reason", ""), form.get("expires", ""),
                         cfg, valid_fids=set(order))
+                if not M.quota(con, user, "mark.", len(devs)):
+                    raise M.MarkError("too many changes in the last hour – try again later")
                 ids = [M.create(wcon(), cfg, user, form.get("fid", ""), d, form.get("kind", ""), form.get("reason", ""),
                                 form.get("owner", ""), form.get("expires", ""), valid_fids=set(order), valid_devices=valid_dev)
                        for d in devs]
@@ -966,6 +1363,8 @@ def create_app(cfg: dict) -> FastAPI:
                                        f"(mark{'s' if len(ids) > 1 else ''} #{ids[0]}{'–#' + str(ids[-1]) if len(ids) > 1 else ''})")
             if form.get("scope") == "all":
                 form["device"] = "*"
+            if not M.quota(con, user, "mark."):
+                raise M.MarkError("too many changes in the last hour – try again later")
             mid = M.create(wcon(), cfg, user, form.get("fid", ""), form.get("device", ""), form.get("kind", ""),
                            form.get("reason", ""), form.get("owner", ""), form.get("expires", ""),
                            valid_fids=set(order), valid_devices=valid_dev)
@@ -1030,7 +1429,8 @@ def create_app(cfg: dict) -> FastAPI:
         return ev
 
     @app.get("/scans", response_class=HTMLResponse)
-    def scans_page(request: Request, t: str = "", s_: str = Query("", alias="s"), note: str = "", job: int = 0):
+    def scans_page(request: Request, t: str = "", s_: str = Query("", alias="s"), note: str = "", job: int = 0, profile: int = 0,
+                   kind: str = ""):
         seen = meta("worker_seen")
         age = None
         if seen:
@@ -1050,12 +1450,171 @@ def create_app(cfg: dict) -> FastAPI:
             r["targets"] = d.get("targets") or []
             r["steps"] = d.get("steps") or []
             r["reached"] = len(d.get("live") or [])
+            r["label"] = (d.get("selection") or {}).get("name") or ""
         sel = [x for x in (s_.split(",") if s_ else []) if x in (cfg.get("scan_steps") or [])]
         return render("scans.html", request, nav="scans", active=active, recent=recent, runs=runs_, worker_age=age,
                       steps_all=cfg.get("scan_steps") or [], pre_t=t, pre_s=sel or ["tcp", "smb"], pre_note=note,
                       focus=job, allow_full=cfg.get("allow_full_scan", True), scope=meta("scope", {}) or {},
                       skipped=meta("import_skipped", {}) or {}, schedule=meta("schedule", {}) or {},
-                      max_addr=cfg.get("scan_max_addresses") or 1024)
+                      max_addr=cfg.get("scan_max_addresses") or 1024, profs=profile_rows(), pre_profile=profile,
+                      pre_kind=kind if kind in ("full", "profile") else "profile" if profile else "recheck",
+                      sel=selection_now(), sel_waiting=selection_waiting(), wait=meta("worker_wait", "") or "")
+
+    # ---- which checks run, scan profiles -------------------------------------------------------------------
+    def selection_waiting() -> str:
+        """Empty = the scanner uses the saved selection; else why not yet."""
+        ap = meta("selection_applied", {}) or {}
+        if ap.get("error"):
+            return "The scanner could not take over the selection: " + ap["error"]
+        if ap.get("sig", "0") != CS.signature(con):
+            return "Saved. The worker hands the selection to the scanner in a few seconds; scans wait for it."
+        return ""
+
+    def busy_times(but: int = 0) -> list[dict]:
+        """Start times of the other scans, for the hint about overlaps."""
+        out = [{"name": p["name"], "time": p["time"], "days": [d for d in range(7) if CS.runs_on(p, d)]}
+               for p in CS.profiles(con) if p["schedule"] != "none" and p["id"] != but]
+        for tm in (meta("schedule", {}) or {}).get("timers") or []:
+            nx = _dt(tm["next"], "%w %H:%M") if tm.get("next") and tm["name"] != "report" else ""
+            if nx:                                                    # discovery runs on several days: compare the time only
+                wd = (int(nx[0]) + 6) % 7
+                out.append({"name": {"full": "Full scan", "discovery": "Discovery"}.get(tm["name"], tm["name"]), "time": nx[2:],
+                            "days": [wd] if tm["name"] == "full" else list(range(7))})
+        return out
+
+    def profile_rows() -> list[dict]:
+        act = set(selection_now()["active"])
+        running = {r["profile_id"] for r in q("SELECT profile_id FROM jobs WHERE status='running' AND profile_id IS NOT NULL")}
+        last = {r["profile_id"]: r["t"] for r in q("SELECT profile_id, MAX(started_at) t FROM jobs WHERE profile_id IS NOT NULL GROUP BY profile_id")}
+        rows_ = []
+        for p in CS.profiles(con):
+            on = [f for f in p["checks"] if f in act]
+            rows_.append(dict(p, on=on, n_off=len(p["checks"]) - len(on), steps=S.steps(on, hosts=bool(p["targets"])), when=CS.when(p),
+                              next=CS.next_run(p), running=p["id"] in running, last=last.get(p["id"]),
+                              over=CS.overlaps(p, busy_times(p["id"]))))
+        return rows_
+
+    def check_rows(sel) -> list[dict]:
+        """All checks with what the pages about them need."""
+        import scoring  # n8watch
+        k_ = current_key()
+        now = {f["id"]: f for f in current(k_)["eff"].get("findings", [])} if k_ else {}
+        meta_ = {f["id"]: f for f in cat["findings"]}
+        out = []
+        for fid in order:
+            f = now.get(fid) or {}
+            o = sel["off"].get(fid)
+            st = S.shown(f)
+            out.append({"fid": fid, "title": titles[fid], "sev": scoring.meta(meta_[fid])[1], "needs": list(S.NEEDS.get(fid, ())),
+                        "manual": fid in S.MANUAL, "care": fid in S.CARE, "active": fid in sel["active"], "off": o,
+                        "locked": bool(o and o["src"] == "config"), "topic": S.topic(fid), "open": st in ("OPEN", "REVIEW", "OFF_OPEN"),
+                        "n": len(f.get("affected") or []) or (f.get("was") or {}).get("n") or 0})
+        return out
+
+    @app.get("/checks", response_class=HTMLResponse)
+    def checks_page(request: Request, tpl: str = "", sug: str = ""):
+        sel = selection_now()
+        rows_ = check_rows(sel)
+        k_ = current_key()
+        tpls = CS.templates(order)
+        sugs = CS.suggestions(con, data(k_[0]) if k_ else None, sel)
+        want, why = set(sel["active"]), {}
+        t = next((x for x in tpls if x["key"] == tpl), None)
+        g = next((x for x in sugs if x["kind"] == sug), None)
+        if t:
+            want = {f for f in t["on"] if not (sel["off"].get(f) or {}).get("src") == "config"}
+            why = {f: t["why"] for f in sel["active"] if f not in want}
+        elif g:
+            want = want | {g["fid"]} if g["on"] else want - {g["fid"]}
+            why = {} if g["on"] else {g["fid"]: g["why"]}
+        return render("checks.html", request, nav="checks", sel=sel, rows=rows_, topics=S.TOPICS, want=want, why=why, tpls=tpls, sugs=sugs,
+                      sig=CS.signature(con), steps_all=S.ORDER, waiting=selection_waiting(), min_reason=CS.MIN_REASON)
+
+    @app.post("/checks")
+    async def checks_save(request: Request):
+        form = await _form(request)
+        fl = request.state.form_lists
+        user = who(request, "operate")
+        k_ = current_key()
+        was = {}
+        for f in (current(k_)["eff"].get("findings", []) if k_ else []):
+            if f.get("status") in ("OPEN", "REVIEW", "RESOLVED", "INFO"):
+                was[f["id"]] = {"status": f["status"], "n": len(f.get("affected") or []), "as_of": current(k_)["m"]["as_of"]}
+        try:
+            r_ = CS.change(wcon(), cfg, user, order, set(fl.get("on", [])), form.get("reason", ""), form.get("sig", ""), was,
+                           {x[4:]: v[0] for x, v in fl.items() if x.startswith("why_")}, fl.get("care", []))
+        except CS.SelError as ex:
+            return _back({"back": "/checks"}, err=str(ex))
+        parts = [f"{len(r_[x])} switched {x}" for x in ("off", "on") if r_[x]]
+        return _back({"back": "/checks"}, msg="selection saved: " + ", ".join(parts))
+
+    @app.post("/checks/hint")
+    async def checks_hint(request: Request):
+        form = await _form(request)
+        try:
+            CS.keep_hint(wcon(), cfg, who(request, "operate"), form.get("kind", ""))
+        except CS.SelError as ex:
+            return _back({"back": "/checks"}, err=str(ex))
+        return _back({"back": "/checks"}, msg="kept as it is – the suggestion does not come back")
+
+    EXAMPLES = {"ad": {"name": "AD hygiene", "checks": sorted(S.TOPICS[0][2] - set(S.MANUAL) - set(S.CARE)), "schedule": "weekdays", "time": "07:00"},
+                "cve": {"name": "Critical CVEs", "checks": sorted(S.TOPICS[5][2]), "schedule": "none", "time": ""}}
+
+    @app.get("/profiles", response_class=HTMLResponse)
+    def profiles_page(request: Request, p: str = "", ex: str = ""):
+        sel = selection_now()
+        rows_ = profile_rows()
+        cur_ = next((x for x in rows_ if str(x["id"]) == p), None)
+        new = p == "new" or (not rows_ and p != "full")
+        if p and not cur_ and p not in ("new", "full"):
+            raise HTTPException(404, "profile not found")
+        if cur_ is None and not new and p != "full":
+            cur_ = rows_[0]
+        blank = {"id": None, "name": "", "note": "", "checks": [], "targets": [], "schedule": "none", "day": 0, "time": "07:00", "over": []}
+        return render("profiles.html", request, nav="profiles", sel=sel, rows=rows_, cur=cur_, new=new,
+                      f=cur_ or {**blank, **EXAMPLES.get(ex, {})}, checks=check_rows(sel), topics=S.TOPICS, days=CS.DAYS, steps_all=S.ORDER,
+                      full_steps=S.steps(sel["active"], full=True), host_steps=cfg.get("scan_steps") or [], allow_full=cfg.get("allow_full_scan", True),
+                      busy=busy_times(cur_["id"] if cur_ else 0), examples=[(x, v["name"]) for x, v in EXAMPLES.items()],
+                      timers=(meta("schedule", {}) or {}).get("timers") or [], max_addr=cfg.get("scan_max_addresses") or 1024,
+                      rep=None if new else report_form(cur_["id"] if cur_ else 0, cur_["name"] if cur_ else "Full scan"), rep_on=rep_on())
+
+    def rep_on() -> dict:
+        """{profile: "every Monday, 07:00"} of the active weekly reports (0 = full scan)."""
+        return {r["profile_id"]: RP.when(dict(r)) for r in q("SELECT profile_id, day, time FROM reports WHERE active=1")}
+
+    @app.post("/profiles")
+    async def profile_save(request: Request):
+        form = await _form(request)
+        fl = request.state.form_lists
+        user = who(request, "operate")
+        pid = V.number(form.get("id")) or None
+        try:
+            tg = J.parse_targets(form.get("targets", ""), host_names()) if form.get("where") == "hosts" else []
+            if form.get("where") == "hosts" and not tg:
+                raise CS.SelError("please name hosts or networks, or choose the whole scope")
+            new = CS.save_profile(wcon(), cfg, user, form, fl.get("check", []), tg, order, meta("scope", {}) or {},
+                                  (CS.core_checks(con) or {}).get("windows") or [], pid)
+        except (CS.SelError, J.JobError) as ex:                      # keep what was entered
+            sel = selection_now()
+            rows_ = profile_rows()
+            f = {"id": pid, "name": form.get("name", ""), "note": form.get("note", ""), "checks": fl.get("check", []),
+                 "targets": [x for x in re.split(r"[\s,;]+", form.get("targets", "")) if x], "schedule": form.get("schedule", "none"),
+                 "where": form.get("where"), "day": int(form["day"]) if str(form.get("day")) in list("0123456") else 0, "time": form.get("time") or "", "over": []}
+            return render("profiles.html", request, status_code=400, nav="profiles", sel=sel, rows=rows_, err=str(ex),
+                          cur=next((x for x in rows_ if x["id"] == pid), None), new=pid is None, f=f, checks=check_rows(sel), topics=S.TOPICS,
+                          days=CS.DAYS, steps_all=S.ORDER, full_steps=S.steps(sel["active"], full=True), host_steps=cfg.get("scan_steps") or [],
+                          allow_full=cfg.get("allow_full_scan", True), busy=busy_times(pid or 0), examples=[], timers=[],
+                          max_addr=cfg.get("scan_max_addresses") or 1024, rep=None, rep_on=rep_on())
+        return _back({"back": f"/profiles?p={new}"}, msg="profile saved")
+
+    @app.post("/profiles/{pid}/delete")
+    async def profile_delete(request: Request, pid: int):
+        await _form(request)
+        try:
+            name = CS.delete_profile(wcon(), cfg, who(request, "operate"), pid)
+        except CS.SelError as ex:
+            return _back({"back": "/profiles"}, err=str(ex))
+        return _back({"back": "/profiles"}, msg=f"profile {name} deleted – its results stay")
 
     @app.post("/scans")
     async def scans_create(request: Request):
@@ -1064,13 +1623,23 @@ def create_app(cfg: dict) -> FastAPI:
         body = (await request.body()).decode("utf-8", "replace")
         steps = parse_qs(body).get("step", [])
         kind = "full" if form.get("kind") == "full" else "recheck"
+        if form.get("kind") == "profile":
+            user = who(request, "operate")
+            prof = CS.profile(con, V.number(form.get("profile")))
+            try:
+                if not prof:
+                    raise J.JobError("please choose a scan profile")
+                jid = J.queue_profile(wcon(), cfg, user, prof, form.get("note", ""), meta("scope", {}) or {})
+            except J.JobError as ex:
+                return _back({"back": "/scans?kind=profile" + (f"&profile={prof['id']}" if prof else "")}, err=str(ex))
+            return _back({"back": f"/scans?job={jid}"}, msg=f"job #{jid} queued: {prof['name']}")
         try:
             targets = [] if kind == "full" else J.parse_targets(form.get("targets", ""), host_names())
             jid = J.queue(wcon(), cfg, who(request, "operate"), kind, targets, steps, form.get("note", ""), meta("scope", {}) or {})
         except (J.JobError, ValueError) as ex:
             from urllib.parse import urlencode
             from fastapi.responses import RedirectResponse
-            return RedirectResponse("/scans?" + urlencode({"err": str(ex), "t": form.get("targets", ""),
+            return RedirectResponse("/scans?" + urlencode({"err": str(ex), "k": flash_mac("", str(ex)), "t": form.get("targets", ""),
                                                            "s": ",".join(steps), "note": form.get("note", "")}), status_code=303)
         return _back({"back": f"/scans?job={jid}"}, msg=f"job #{jid} queued")
 
@@ -1101,9 +1670,19 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.get("/audit", response_class=HTMLResponse)
     def audit_page(request: Request, n: int = 300):
+        ident = request.state.ident
+
+        def shown(r):
+            """Names of private views are for their owner, reasons of failed sign-ins for operators (e.g. which name exists)."""
+            d = json.loads(r["details"] or "{}")
+            if r["action"].startswith("view.") and not d.get("shared") and r["user"] != ident.uid:
+                return dict(r, object="(private view)", details={})
+            if r["action"] == "signin.failed" and not ident.can("operate"):
+                d.pop("reason", None)
+            return dict(r, details=d)
         act = M.active(con)
         exp = M.expired(con)
-        log = [dict(r, details=json.loads(r["details"] or "{}")) for r in
+        log = [shown(r) for r in
                q("SELECT * FROM audit ORDER BY id DESC LIMIT ?", max(10, min(n, 5000)))]
         soon = (datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d")
         return render("audit.html", request, nav="audit", active=act, expired=exp, log=log, soon=soon,
@@ -1202,6 +1781,8 @@ def create_app(cfg: dict) -> FastAPI:
         h = H.get(key)
         if not h:
             raise HTTPException(404, "device not found")
+        if f and f not in titles:
+            raise HTTPException(404, "finding not found")
         import changes  # n8watch
         cur = m["data"]
         names = changes._names(cur)
@@ -1282,7 +1863,7 @@ def create_app(cfg: dict) -> FastAPI:
         if not k:
             return empty(request)
         cs = current(k)
-        st = {f["id"]: {"status": f.get("status"), "n_affected": len(f.get("affected") or [])} for f in cs["eff"].get("findings", [])}
+        st = {f["id"]: {"status": S.shown(f), "n_affected": len(f.get("affected") or [])} for f in cs["eff"].get("findings", [])}
         r = run_row(k[0])
         ms = meta("mitigation_status", {})
         items = []
@@ -1298,6 +1879,10 @@ def create_app(cfg: dict) -> FastAPI:
     @app.get("/api/runs")
     def api_runs():
         return JSONResponse([{k: v for k, v in x.items()} for x in runs()])
+
+    @app.exception_handler(OverflowError)
+    async def too_large(request: Request, ex: OverflowError):         # an ID larger than the database can store
+        return render("error.html", request, status_code=404, code=404, msg="not found")
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, ex: HTTPException):

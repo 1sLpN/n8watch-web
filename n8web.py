@@ -23,9 +23,10 @@ from n8web import config, db  # noqa: E402
 
 def _privs(cfg):
     """Root commands: database folder only with its owner's rights, root only to read the n8watch side."""
-    from n8web import importer, jobs, privs
+    from n8web import importer, jobs, marks, privs
     if os.geteuid() != 0:
         return None
+    marks.QUEUE_ONLY = True                 # events for the SIEM are queued, the worker sends them
     pv = privs.enter(cfg)
     importer.fs = jobs.RootFS(pv)
     return pv
@@ -83,6 +84,24 @@ def cmd_worker(cfg, a) -> int:
         return 0
 
 
+def cmd_mail(cfg, a) -> int:
+    """Test the mail setup (setup.sh → Optional setup → mail setup)."""
+    from n8web import jobs, reports
+    if os.geteuid() == 0:
+        bad = jobs.trust_problems(cfg)
+        if bad:
+            print("[-] refusing to run as root: code or configuration can be changed by other users\n    " + "\n    ".join(bad[:20]))
+            return 3
+        config.add_n8watch_path(cfg)
+    try:
+        res = reports.check(cfg, a.to, a.other or "")
+    except Exception as ex:  # noqa: BLE001 – shown as text, the settings are the administrator's own
+        res = [("fail", str(ex) if isinstance(ex, reports.ReportError) else f"{type(ex).__name__}: {ex}")]
+    for st, text in res:
+        print({"ok": "[+] ", "fail": "[-] ", "note": "[!] "}[st] + text)
+    return 1 if any(st == "fail" for st, _t in res) else 0
+
+
 def cmd_archive(cfg, a) -> int:
     """Write the HTML archive now: missing run reports + this week's snapshot of the current state."""
     from n8web import jobs
@@ -120,14 +139,20 @@ def cmd_user(cfg, a) -> int:
     from n8web import accounts as AC
     path = AC.store_path(cfg)
     owner = path.parent.stat().st_uid if path.parent.exists() else None
+    if os.geteuid() == 0 and not owner:
+        print(f"[-] never as root: {path.parent} must belong to the web user – run this command as that user (sudo -u <web-user> …)")
+        return 1
     if owner is not None and os.geteuid() != owner:
         import pwd
         print(f"[-] run as the owner of the database: sudo -u {pwd.getpwuid(owner).pw_name} python3 -I {' '.join(sys.argv)}")
         return 1
     if a.action == "list":
         users = AC.list_users(path)
+
+        def plain(s) -> str:               # the file belongs to the web user, the terminal often to root
+            return "".join(c if c.isprintable() else "?" for c in str(s))[:40]
         for u in users:
-            print(f"{u['name']:<20} {u['role']:<9} sessions {u['sessions']}  failed {u['fails']}"
+            print(f"{plain(u['name']):<20} {plain(u['role']):<9} sessions {u['sessions']}  failed {u['fails']}"
                   f"{'  LOCKED' if u['locked'] else ''}")
         if not users:
             print("no local accounts")
@@ -152,7 +177,8 @@ def cmd_user(cfg, a) -> int:
     if not AC.NAME_RE.fullmatch(a.name) or role not in AC.ROLES:
         print(f"[-] name: lower case letters, digits, . _ - (2-32); role: {', '.join(AC.ROLES)}")
         return 2
-    if a.name in {u["name"] for u in AC.list_users(path)} and input(f"{a.name} exists – new password and authenticator? [y/N] ").lower() != "y":
+    new = a.name not in {u["name"] for u in AC.list_users(path)}
+    if not new and input(f"{a.name} exists – new password and authenticator? [y/N] ").lower() != "y":
         return 1
     pw = getpass.getpass(f"Password for {a.name} (at least {AC.MIN_PW} characters): ")
     if AC.password_problem(pw):
@@ -166,7 +192,8 @@ def cmd_user(cfg, a) -> int:
     print("\nAdd this to the authenticator app (QR code or key):\n")
     shown = False
     if shutil.which("qrencode"):
-        shown = subprocess.run(["qrencode", "-t", "ansiutf8", uri]).returncode == 0
+        # through stdin: arguments are visible to every user of the machine
+        shown = subprocess.run(["qrencode", "-t", "ansiutf8"], input=uri.encode()).returncode == 0
     if not shown:
         try:
             import qrcode
@@ -179,6 +206,11 @@ def cmd_user(cfg, a) -> int:
     print("  type: time-based, SHA1, 6 digits, 30 seconds\n")
     for _ in range(3):
         if AC.totp_step(secret, input("Current code from the app (to confirm): "), 0):
+            if new and Path(cfg["db"]).exists():
+                from n8web import views
+                con = db.connect(cfg["db"])
+                views.retire_private(con, f"local:{a.name}")
+                con.close()
             AC.add_user(path, a.name, pw, secret, role)
             print(f"[+] local account {a.name} ready, role {role}")
             return 0
@@ -204,6 +236,9 @@ def main() -> int:
                    help="lab only: start even if code/config can be changed by other users (never in the service)")
     sub.add_parser("archive", help="write the HTML archive now (run reports + this week's current state)")
     sub.add_parser("status", help="database summary")
+    p = sub.add_parser("mail", help="test the mail setup: send a test e-mail (root, with -c /etc/n8watch-web/worker.yaml)")
+    p.add_argument("--to", action="append", required=True, help="recipient, only in the allowed domains")
+    p.add_argument("--other", help="Microsoft 365: a second mailbox – shows that the app cannot send as it")
     p = sub.add_parser("backup", help="copy the database")
     p.add_argument("dest")
     p = sub.add_parser("user", help="local accounts for the sign-in page (password + authenticator app)")
@@ -212,9 +247,9 @@ def main() -> int:
     p.add_argument("--role", choices=["viewer", "analyst", "operator"])
     a = ap.parse_args()
     # the root worker checks the n8watch folder before anything from it may be imported (privs.root_problems)
-    cfg = config.load(a.config, n8watch_path=not (a.cmd == "worker" and os.geteuid() == 0))
+    cfg = config.load(a.config, n8watch_path=not (a.cmd in ("worker", "mail") and os.geteuid() == 0))
     return {"import": cmd_import, "serve": cmd_serve, "status": cmd_status, "backup": cmd_backup,
-            "worker": cmd_worker, "archive": cmd_archive, "user": cmd_user}[a.cmd](cfg, a)
+            "worker": cmd_worker, "mail": cmd_mail, "archive": cmd_archive, "user": cmd_user}[a.cmd](cfg, a)
 
 
 if __name__ == "__main__":

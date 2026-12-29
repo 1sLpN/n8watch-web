@@ -10,6 +10,7 @@
     <div><span class="k">Queue</span>{{ active|length }} active</div>
     {% set sched_run = (schedule.timers or [])|selectattr('running')|list %}
     <div><span class="k">Scheduled</span>{% if sched_run %}<span style="color:#57b8ff">{{ SCHED_LABEL[sched_run[0].name] }} running since {{ sched_run[0].since|dt('%H:%M') if sched_run[0].since else '?' }}</span>{% elif schedule.timers %}{% set nx = (schedule.timers|selectattr('next')|sort(attribute='next')|list) %}{% if nx %}next: {{ SCHED_LABEL[nx[0].name] }} {{ nx[0].next|dt('%a %d %b %H:%M') }}{% else %}none planned{% endif %}{% else %}<span class="muted">–</span>{% endif %}</div>
+    <div><span class="k">Checks</span>{{ sel.active|length }} of {{ sel.total }} active · <a href="/checks">change</a></div>
     <div><span class="k">Rules</span>read-only checks · in scope only · one scan at a time</div>
   </div>
 </div>
@@ -17,6 +18,7 @@
 <div class="note">Scans are run by the worker (root). Start it with <span class="mono">sudo ./n8web.py worker</span> or as a systemd service (<span class="mono">deploy/n8web-worker.service</span>). Queued scans wait until it runs.</div>
 {% endif %}
 
+{% if sel_waiting %}<div class="note" role="status">{{ sel_waiting }}</div>{% endif %}
 <div class="row">
 <section class="card" style="flex:1 1 380px">
   <h2>New scan</h2>
@@ -24,9 +26,16 @@
   <form method="post" action="/scans" class="markform">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <fieldset><legend class="fl">Target</legend>
-      <label class="rad big"><input type="radio" name="kind" value="recheck" checked> <span><b>Hosts or networks</b><br><span class="muted small">IP, network (CIDR) or host name – one per line, at most {{ max_addr }} addresses</span></span></label>
-      {% if allow_full %}<label class="rad big"><input type="radio" name="kind" value="full"> <span><b>Whole scope</b><br><span class="muted small">a normal full run with all steps (takes about as long as the scheduled run)</span></span></label>{% endif %}
+      <label class="rad big"><input type="radio" name="kind" value="recheck"{{ ' checked' if pre_kind == 'recheck' }}> <span><b>Hosts or networks</b><br><span class="muted small">IP, network (CIDR) or host name – one per line, at most {{ max_addr }} addresses</span></span></label>
+      {% if allow_full %}<label class="rad big"><input type="radio" name="kind" value="full"{{ ' checked' if pre_kind == 'full' }}> <span><b>Whole scope</b><br><span class="muted small">a normal full run with all active checks (takes about as long as the scheduled run)</span></span></label>{% endif %}
+      <label class="rad big"><input type="radio" name="kind" value="profile"{{ ' checked' if pre_kind == 'profile' }}> <span><b>Scan profile</b><br><span class="muted small">your own selection of checks and targets</span></span></label>
     </fieldset>
+    <div data-profile-only class="ponly">
+      {% if profs %}<label class="fld">Profile<select name="profile" class="sel" data-steps-of>{% for p in profs %}<option value="{{ p.id }}" data-steps="{{ p.steps|join(', ') }}" data-where="{{ p.targets|join(', ') if p.targets else 'whole scope' }}"{{ ' selected' if p.id == pre_profile }}>{{ p.name }} ({{ p.on|length }} checks)</option>{% endfor %}</select></label>
+      <div class="muted small" data-steps-out></div>
+      <div class="small"><a href="/profiles">Edit profiles</a></div>
+      {% else %}<div class="note">No profile yet – <a href="/profiles?p=new">create the first one</a>.</div>{% endif %}
+    </div>
     <div data-recheck-only>
     <label class="fld">Targets<textarea name="targets" rows="4" class="mono" placeholder="10.0.10.21&#10;FS-OLD&#10;10.0.30.0/24">{{ pre_t|replace(',', '\n') }}</textarea></label>
     <fieldset><legend class="fl">Steps (hosts / networks)</legend>
@@ -46,29 +55,38 @@
   {% for j in active %}
   <div class="mk" style="border-left-color:{{ '#57b8ff' if j.status == 'running' else '#566479' }}">
     <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b class="mono">#{{ j.id }} · {{ j.status }}</b><span class="mono small muted">{{ j.created_by|person }} · {{ j.created_at|dt('%d %b %H:%M') }}</span></div>
-    <div class="mono small">{{ 'whole scope (full run)' if j.kind == 'full' else j.targets|join(', ') }}{% if j.kind != 'full' %} · {{ j.steps|join(', ') }}{% endif %}</div>
+    <div class="mono small">{% if j.label %}<b>{{ j.label }}</b> · {% endif %}{{ 'whole scope (full run)' if j.kind == 'full' else j.targets|join(', ') or 'whole scope' }}{% if j.kind != 'full' %} · {{ j.steps|join(', ') }}{% endif %}</div>
     {% if j.note %}<div class="small muted">{{ j.note }}</div>{% endif %}
-    <pre class="cmd joblog" data-joblog="{{ j.id }}" style="max-height:260px;overflow:auto">{{ 'waiting for the worker …' if j.status == 'queued' else '…' }}</pre>
+    <pre class="cmd joblog" data-joblog="{{ j.id }}" style="max-height:260px;overflow:auto">{{ ('waiting: ' ~ wait if wait else 'waiting for the worker …') if j.status == 'queued' else '…' }}</pre>
     {% if ident.can('operate') %}<form method="post" action="/scans/{{ j.id }}/cancel" style="display:flex;justify-content:flex-end"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn small">Cancel</button></form>{% endif %}
   </div>
   {% else %}<div class="muted small">Nothing queued.</div>
   {% endfor %}
 
   <h2 style="margin-top:16px">Scheduled scans</h2>
+  {% set own = profs|rejectattr('schedule', 'equalto', 'none')|list %}
   {% if not schedule or not schedule.available %}
   <div class="muted small">Not known – the worker reads the timers from systemd (worker not running, or no systemd on this machine).</div>
   {% elif not schedule.timers %}
   <div class="muted small">No schedule set up – scans run only by hand or from here (sudo ./setup.sh → Optional setup → schedule).</div>
-  {% else %}
-  <table class="t" style="margin-top:4px"><thead><tr><th scope="col">Scan</th><th scope="col">Now</th><th scope="col">Next</th><th scope="col">Last</th></tr></thead><tbody>
-  {% for t in schedule.timers %}
+  {% endif %}
+  {% if own or (schedule and schedule.available and schedule.timers) %}
+  <div class="scroll"><table class="t" style="margin-top:4px"><thead><tr><th scope="col">Scan</th><th scope="col">Checks</th><th scope="col">Now</th><th scope="col">Next</th><th scope="col">Last</th></tr></thead><tbody>
+  {% for t in schedule.timers or [] %}
   <tr><td>{{ SCHED_LABEL[t.name] }}{% if not t.enabled %} <span class="muted small">(disabled)</span>{% endif %}</td>
+      <td class="mono small">{{ sel.active|length if t.name == 'full' else '–' }}</td>
       <td class="small">{% if t.running %}<span style="color:#57b8ff">● running since {{ t.since|dt('%H:%M') if t.since else '?' }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
       <td class="mono small">{{ t.next|dt('%a %d %b %H:%M') if t.next else '–' }}</td>
       <td class="mono small">{{ t.last|dt('%a %d %b %H:%M') if t.last else '–' }}</td></tr>
   {% endfor %}
-  </tbody></table>
-  <div class="muted small" style="margin-top:4px">Scheduled scans appear under "Last scans" once they are done · state as of {{ schedule.checked|dt('%H:%M:%S') }}</div>
+  {% for p in own %}
+  <tr><td><a href="/profiles?p={{ p.id }}">{{ p.name }}</a></td><td class="mono small">{{ p.on|length }}</td>
+      <td class="small">{% if p.running %}<span style="color:#57b8ff">● running</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td class="mono small"{% if p.over %} title="Overlaps with {{ p.over|join(', ') }} – waits until the other scan has finished"{% endif %}>{{ p.next|dt('%a %d %b %H:%M') }}{{ ' ⚠' if p.over }}</td>
+      <td class="mono small">{{ p.last|dt('%a %d %b %H:%M') if p.last else '–' }}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  <div class="muted small" style="margin-top:4px">Scheduled scans appear under "Last scans" once they are done{% if schedule.checked %} · state as of {{ schedule.checked|dt('%H:%M:%S') }}{% endif %}</div>
   {% endif %}
 
   {% set fj = (recent|selectattr('id', 'equalto', focus)|list) %}
@@ -93,7 +111,7 @@
 {% for r in runs %}
 <tr>
   <td class="mono small">{{ r.started|dt('%d %b %H:%M') }}</td>
-  <td style="color:{{ '#57b8ff' if r.profile == 'test' else 'var(--ink)' }}">{{ 're-check' if r.profile == 'test' else r.profile }}</td>
+  <td style="color:{{ '#57b8ff' if r.profile == 'test' else 'var(--ink)' }}">{{ r.label or ('re-check' if r.profile == 'test' else r.profile) }}</td>
   <td class="mono small" title="{{ r.targets|join(', ') }} · {{ r.steps|join(', ') }}">{{ r.targets|join(', ') if r.targets else 'whole scope' }}{% if r.profile == 'test' %} · {{ r.steps|join(',') }}{% endif %}</td>
   <td class="small">{{ r.job.created_by|person if r.job else 'schedule' }}</td>
   <td class="num">{{ r.reached }}</td>
@@ -120,7 +138,7 @@
 <tbody>
 {% for j in recent %}
 <tr><td class="mono"><a href="/scans?job={{ j.id }}">#{{ j.id }}</a></td><td class="mono small">{{ j.created_at|dt('%d %b %H:%M') }}</td><td class="small">{{ j.created_by|person }}</td>
-<td class="mono small" title="{{ j.targets|join(', ') }}">{{ 'whole scope' if j.kind == 'full' else j.targets|join(', ') }}{% if j.kind != 'full' %} · {{ j.steps|join(',') }}{% endif %}</td>
+<td class="mono small" title="{{ j.targets|join(', ') }}">{% if j.label %}{{ j.label }} · {% endif %}{{ j.targets|join(', ') or 'whole scope' }}{% if j.kind != 'full' %} · {{ j.steps|join(',') }}{% endif %}</td>
 <td class="mono small" style="color:{{ {'done': '#56e0bf', 'failed': '#ff465a', 'rejected': '#ff465a', 'cancelled': '#ff9d3c'}.get(j.status, 'var(--muted)') }}">{{ j.status }}</td>
 <td class="small">{% if j.run_id %}<a href="/report/{{ j.run_id }}">{{ j.run_id }}</a>{% endif %}{% if j.error %} <span class="muted">{{ j.error }}</span>{% endif %}</td></tr>
 {% endfor %}

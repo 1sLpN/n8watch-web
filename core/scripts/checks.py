@@ -15,9 +15,21 @@ import ipaddress
 import re
 from datetime import datetime, timezone
 
+import selection
+
 WEAK_SSH = {"diffie-hellman-group1-sha1", "diffie-hellman-group-exchange-sha1", "ssh-dss",
             "3des-cbc", "arcfour", "arcfour128", "arcfour256", "blowfish-cbc", "cast128-cbc",
             "hmac-md5", "hmac-md5-96", "hmac-sha1-96"}
+# Community names everybody knows; any other name is a password of the network and stays out of findings and report.
+KNOWN_COMMUNITIES = {"public", "private", "manager", "admin", "write", "secret", "cisco", "community", "snmp", "monitor",
+                     "read", "default", "password", "snmpd", "internal", "security", "all private"}
+
+
+def snmp_name(community) -> str:
+    c = str(community)
+    return c if c.lower() in KNOWN_COMMUNITIES else "(own community name, hidden)"
+
+
 SENSITIVE_TITLES = re.compile(
     r"idrac|ilo |integrated lights|fortigate|fortinet|vcenter|vsphere|esxi|tomcat|jenkins|phpmyadmin|"
     r"grafana|kibana|opensearch|wazuh|portainer|proxmox|synology|qnap|unifi|zabbix|prtg|veeam|"
@@ -683,7 +695,7 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
         # read-only: a write community cannot be proven without writing – names that are usually read-write are flagged
         rw = {"private", "manager", "admin", "write", "secret", "cisco"}
         F.append(_f("NWATCH-016", "OPEN" if snmp else "RESOLVED",
-                    [f"{ip} [{','.join(c)}]" + (" – usually a read-write community: check write access (critical)"
+                    [f"{ip} [{','.join(snmp_name(x) for x in c)}]" + (" – usually a read-write community: check write access (critical)"
                                                 if any(str(x).lower() in rw for x in c) else "")
                      for ip, c in snmp.items()], method="onesixtyone (community list)"))
 
@@ -720,6 +732,7 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
         for x in ((d.get("mssql_epa") or {}).get("results") or []):
             if not x.get("error"):
                 extra.add(f"{x['ip']}:{x['port']}")
+        extra |= set(d.get("mssql_open") or [])
         sq["affected"] = sorted(set(sq["affected"]) | extra)
         sq["status"] = "OPEN" if sq["affected"] else "RESOLVED"
         sq["method"] = "nmap port 1433 + SQL Browser instances (dynamic ports)"
@@ -753,7 +766,7 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
                 if IIS_DEFAULT.search(t):
                     iis.append(f"{ip}:{p.split('/')[0]}")
                 elif SENSITIVE_TITLES.search(t):
-                    t1 = html.unescape(t.strip().splitlines()[0]).strip()   # without "Requested resource was …"
+                    t1 = html.unescape(t.strip().splitlines()[0][:600]).strip()   # without "Requested resource was …"
                     sens.append(f"{ip}:{p.split('/')[0]} – {t1[:70]}")
         F.append(_f("NWATCH-025", "OPEN" if iis else "RESOLVED", iis, method="nmap http-title"))
     else:
@@ -858,7 +871,7 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
             sc = p.get("scripts", {})
             if "sshv1" in sc and "supports SSHv1" in sc["sshv1"]:
                 aff.append(f"{ip} (SSHv1)")
-            algos = set(re.findall(r"^\s+([\w@.\-]+)\s*$", sc.get("ssh2-enum-algos", ""), re.M))
+            algos = set(re.findall(r"^[ \t]+([\w@.\-]{1,100})[ \t\r]*$", sc.get("ssh2-enum-algos", ""), re.M))
             weak = sorted(algos & WEAK_SSH)
             if weak:
                 aff.append(f"{ip} ({', '.join(weak[:4])})")
@@ -981,17 +994,15 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
     F.append(evaluate_mssql_epa(d.get("mssql_epa"), cfg))
 
     if full:
-        aff = _script_hits(d, "22/tcp", "ssh-auth-methods", lambda o: re.search(r"^\s+password\s*$", o, re.M) is not None)
+        aff = _script_hits(d, "22/tcp", "ssh-auth-methods", lambda o: re.search(r"^[ \t]+password[ \t\r]*$", o, re.M) is not None)
         F.append(_f("NWATCH-048", "OPEN" if aff else "RESOLVED", aff, method="nmap ssh-auth-methods"))
     else:
         F.append(need_full("NWATCH-048"))
 
     F += evaluate_web(d.get("web") if full else None)
 
-    disabled = set(cfg.get("checks", {}).get("disabled", []) or [])
-    for f in F:
-        if f["id"] in disabled:
-            f.update(status="NOT_CHECKED", affected=[], note="disabled in the configuration")
+    # switched-off checks and checks outside the scan profile: nobody looked, so never "fixed" (selection.py)
+    selection.apply(F, d.get("selection"), cfg.get("checks", {}).get("disabled") or [])
     _timeout_notes(F, d)
     _attach_coverage(F, d)
     for f in F:

@@ -108,6 +108,8 @@ passive:
   min_seconds: 300           # minimum duration; runs alongside the scans, only extends the run if it is shorter
 
 checks:
+  # Checks that never run, e.g. [NWATCH-052]. They are locked: the web console cannot switch them on. The selection made
+  # in the console (Scans > Active checks) is kept separately in <output_dir>/checks.json.
   disabled: []
   ntlm_reflection: false     # nxc module ntlm_reflection – enable only after reviewing the module source
   ssh_domain_creds: false    # SSH logon with the audit account on all SSH hosts – lockout risk

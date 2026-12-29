@@ -30,12 +30,14 @@
 </div>
 
 <h2 class="sec">Exposure score per run</h2>
+{% if t.selchg %}<div class="note"><b class="ink">The selection of the checks changed</b> before the run of {% for r in t.selchg %}{{ r.started|day }} ({{ r.sel }}){{ ', ' if not loop.last }}{% endfor %}. Values before and after the dashed line are not directly comparable.</div>{% endif %}
 <section class="card">
 {{ chart1 }}
 <div class="legend">
   <span><span class="cell" style="background:#ff9d3c"></span>Exposure score (highest group)</span>
   {% for g in t.last.score.groups %}<span><span class="cell" style="background:{{ gcolor.get(g.key, '#76859e') }}"></span>{{ g.name }}: {{ g.score if g.score is not none else '–' }}</span>{% endfor %}
   {% if t.marks %}<span style="color:#57b8ff">▲ fix done ({{ t.marks|map(attribute=0)|join(', ') }})</span>{% endif %}
+  {% if t.selchg %}<span style="color:#ffd23f">┆ selection of the checks changed</span>{% endif %}
   <span>red band = high (≥ 75) · click a point to open the run</span>
 </div>
 </section>
@@ -81,7 +83,7 @@
 {% for r in table %}
 <tr{% if r.profile == 'test' %} style="background:rgba(87,184,255,.04)"{% endif %}>
 <th scope="row" class="mono" style="font-size:12px"><a href="/report/{{ r.id }}">{{ r.started|dt }}</a></th>
-<td style="{{ 'color:#57b8ff' if r.profile == 'test' }}">{{ 're-check' if r.profile == 'test' else r.profile }}</td>
+<td style="{{ 'color:#57b8ff' if r.profile == 'test' }}">{{ r.label or ('re-check' if r.profile == 'test' else r.profile) }}</td>
 <td class="num">{{ r.n_hosts }}</td>
 <td>{% if r.profile == 'test' %}<span class="muted">–</span>{% else %}<span class="band-{{ r.band }}">{{ r.exposure }}</span>{% endif %}{% if r.d_exp is not none and r.profile != 'test' %} <span class="{{ 'down' if r.d_exp < 0 else ('up' if r.d_exp > 0 else 'muted') }}">{{ '%+d'|format(r.d_exp) if r.d_exp else '±0' }}</span>{% endif %}</td>
 {% if r.profile == 'test' %}<td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td>{% else %}
@@ -91,7 +93,7 @@
 <td class="num">{{ (r.c.get('NOT_CHECKED') or [0])[0] + (r.c.get('MANUAL') or [0])[0] + (r.c.get('ERROR') or [0])[0] }}</td>{% endif %}
 <td class="num">{% if r.d_ent is not none and r.profile != 'test' %}<span class="{{ 'down' if r.d_ent < 0 else ('up' if r.d_ent > 0 else 'muted') }}">{{ '%+d'|format(r.d_ent) if r.d_ent else '±0' }}</span>{% else %}–{% endif %}</td>
 <td>{{ r.runtime }}</td>
-<td>{% if r.issue %}<span style="color:#ff9d3c">{{ r.issue }}</span>{% elif r.note %}<span class="muted">{{ r.note }}</span>{% else %}<span class="down">ok</span>{% endif %}</td>
+<td>{% if r.sel and r.profile != 'test' %}<span style="color:#ffd23f" title="{{ r.sel }}">┆ checks changed</span><br>{% endif %}{% if r.issue %}<span style="color:#ff9d3c">{{ r.issue }}</span>{% elif r.note %}<span class="muted">{{ r.note }}</span>{% else %}<span class="down">ok</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody></table></div>

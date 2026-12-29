@@ -289,7 +289,8 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
         steps = set(t.get("steps") or [])
         for ip in reached:
             if ("tcp" in steps or t.get("tcp_scanned")) and ip in (t.get("hosts") or {}):
-                cur.setdefault("hosts", {})[ip] = t["hosts"][ip]
+                cur.setdefault("hosts", {})[ip] = keep_scripts(cur["hosts"].get(ip), t["hosts"][ip]) if "selection" in t \
+                    else t["hosts"][ip]
             tsmb = ((t.get("nxc") or {}).get("smb") or {})
             if ip in tsmb:
                 cur.setdefault("nxc", {}).setdefault("smb", {})[ip] = tsmb[ip]
@@ -304,6 +305,38 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
     still = {(f["id"], e) for f in cur.get("findings", []) for e in f.get("affected") or []}
     ckey = {fk: k for fk, k in ckey.items() if fk in still}
     return {"data": cur, "rc": rc, "events": events, "base": base.get("started"), "as_of": as_of, "ckey": ckey}
+
+
+def keep_scripts(old: dict | None, new: dict) -> dict:
+    """A scan profile asks each service only what its checks need. What an earlier scan learned about the same service
+    stays, otherwise the evidence of the other findings would disappear."""
+    ports = {}
+    for p, i in (new.get("ports") or {}).items():
+        o = ((old or {}).get("ports") or {}).get(p) or {}
+        same = o.get("scripts") and (o.get("service"), o.get("product")) == (i.get("service"), i.get("product"))
+        ports[p] = {**i, "scripts": {**o["scripts"], **(i.get("scripts") or {})}} if same else i
+    return {**new, "ports": ports}
+
+
+def fill_off(data: dict, earlier) -> dict:
+    """data = a last known state. A check that was switched off in it says nothing about its devices – take their
+    entries from the newest earlier run that ran the check. Only for devices both runs name the same way: an address
+    may have moved to another device. earlier: run dicts, newest first."""
+    import changes  # n8watch
+    off = {f["id"] for f in data.get("findings", []) if f.get("off")}
+    if not off:
+        return data
+    keys, new = device_keys(data), {}
+    for r in earlier:
+        names = None
+        for f in r.get("findings", []):
+            if f["id"] in off and f["id"] not in new and f.get("status") in CHECKED:
+                names = names if names is not None else changes._names(r)
+                aff = [e for e in f.get("affected") or [] if (k := changes._key(e, names)).startswith("x:") or k in keys]
+                new[f["id"]] = {**f, "affected": aff, "status": f["status"] if aff or f["status"] == "RESOLVED" else "INFO"}
+        if off <= set(new):
+            break
+    return {**data, "findings": [new.get(f["id"], f) for f in data["findings"]]}
 
 
 def _isip(x: str) -> bool:

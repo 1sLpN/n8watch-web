@@ -88,7 +88,7 @@ The warning "<user> has administrator rights" is expected here – on a server u
 | VM | Kali Linux (rolling), 2 vCPU, 4 GB RAM, 40 GB disk, static IP, DNS record for `<host>` |
 | User | a normal Linux user with sudo (`<web-user>`), not root |
 | Inbound | TCP 22 and 443 from `<admin-net>` only (network firewall and nftables) |
-| Outbound | the package mirrors; the scan targets; with Entra ID also HTTPS to `login.microsoftonline.com` |
+| Outbound | the package mirrors; the scan targets; with Entra ID also HTTPS to `login.microsoftonline.com`; with weekly reports the mail server (TCP 587 or 465) |
 | Audit account | normal domain user without admin rights, only for n8watch (e.g. `svc-n8watch`) |
 | Domain CA | root certificate of your AD CA as PEM (LDAPS and the server certificate) |
 | Entra ID (optional) | permission to create app registrations and grant admin consent |
@@ -410,6 +410,90 @@ answers; the Audit page and `/healthz` show a failing forwarder, the worker writ
 2. On the SIEM: accept syslog over TCP from the scanner VM only, and read the part after `program[pid]: ` as JSON.
 3. Firewall: TCP 514 (or 6514) from the scanner VM to the SIEM. Check: the Audit page shows "NOT VERIFIED" until the
    first entry has been delivered, then "forwarding ok" (trigger one, e.g. sign out and in again).
+
+### Mail setup
+
+Optional. The worker sends one report per week and scan profile, either through **Microsoft 365** or through any mail
+server by **SMTP**. `sudo ./setup.sh` → *Optional setup* → *mail setup* asks for everything, sends a test e-mail and can
+repeat the test later. By hand, the settings go into `/etc/n8watch-web/worker.yaml` (only there).
+
+| | Microsoft 365 | SMTP |
+|---|---|---|
+| Sign-in | app registration with a certificate, no password | user name and password, or none |
+| Firewall | TCP 443 to `login.microsoftonline.com` and `graph.microsoft.com` | TCP 587 or 465 to the mail server |
+| May send as | one mailbox, limited in Exchange Online | what the mail server allows |
+
+#### Microsoft 365
+
+The setup creates the certificate; the private key stays on the scanner. It prints the commands below with your values.
+
+1. **App:** Entra admin center → *App registrations* → *New registration*, for example "n8watch mail", this organization
+   only, no redirect URI. Use an app of its own, not the one for the sign-in at the console.
+2. **Certificate:** in this app *Certificates & secrets* → *Certificates* → upload `n8watch-mail.cer` (the public part that
+   the setup shows).
+3. **No API permission.** `Mail.Send` in Entra ID would let the app send as every mailbox, and the limit in step 4 would have
+   no effect because the two grants add up. n8watch refuses to send when it finds this permission.
+4. **Exchange Online PowerShell**, as Exchange administrator. `<object id>` is the one under *Enterprise applications*, not the
+   one of the app registration:
+
+   ```powershell
+   Connect-ExchangeOnline
+   New-Mailbox -Shared -Name "n8watch" -PrimarySmtpAddress "n8watch@corp.example"   # only if it does not exist yet
+   $mb = Get-Mailbox "n8watch@corp.example"
+   New-ServicePrincipal -AppId "<client id>" -ObjectId "<object id>" -DisplayName "n8watch mail"
+   New-ManagementScope -Name "n8watch mail" -RecipientRestrictionFilter "ExternalDirectoryObjectId -eq '$($mb.ExternalDirectoryObjectId)'"
+   New-ManagementRoleAssignment -Name "n8watch mail" -App "<object id>" -Role "Application Mail.Send" -CustomResourceScope "n8watch mail"
+   Test-ServicePrincipalAuthorization -Identity "<object id>" -Resource "n8watch@corp.example" | Format-Table    # InScope: True
+   Test-ServicePrincipalAuthorization -Identity "<object id>" -Resource "someone@corp.example" | Format-Table    # InScope: False
+   ```
+
+5. **Test:** *mail setup* → *send a test e-mail*. It signs in, looks for the permission from step 3, sends one e-mail and tries
+   to send as a second mailbox, which must fail. A new role can take up to 2 hours to work
+   ([Microsoft: RBAC for applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac)).
+
+```yaml
+mail:
+  via: microsoft365
+  tenant: 00000000-0000-0000-0000-000000000000
+  client: 00000000-0000-0000-0000-000000000000
+  certificate: /etc/n8watch-web/mail-m365.cer
+  key: /etc/n8watch-web/mail-m365.key        # root:root, 0600
+  from: n8watch@corp.example
+  allowed_domains: [corp.example]            # reports go only to addresses in these domains
+  console_url: https://n8watch.corp.example  # for the link in the e-mail
+```
+
+The certificate is valid for two years. The page *Scan profiles* warns 30 days before the end; *mail setup* → *enter new
+settings* creates the next one, and the old one stays in use until you have entered everything. No copy of the e-mails is
+kept in the mailbox. A report with an attachment can be about 4 MB large. Only the worldwide Microsoft cloud is supported, and
+there is no proxy setting.
+
+#### SMTP
+
+```yaml
+mail:
+  host: mail.corp.example
+  port: 587
+  security: starttls                         # starttls | tls (port 465) – there is no unencrypted mode
+  # ca: /etc/n8watch-web/mail-ca.pem         # if the server's certificate comes from your own CA
+  from: n8watch@corp.example
+  # user: n8watch                            # only if the mail server needs a sign-in
+  # password_file: /etc/n8watch-web/mail-password   # root:root, 0600
+  allowed_domains: [corp.example]
+  console_url: https://n8watch.corp.example
+```
+
+On the mail server: allow this sender from the scanner's address, for these domains only.
+
+#### Afterwards
+
+1. By hand only: `sudo systemctl restart n8web-worker` while no scan is running. Wrong settings are named in its journal and on
+   the page *Scan profiles*. Test: `sudo python3 -I /opt/n8watch-web/n8web.py -c /etc/n8watch-web/worker.yaml mail --to
+   you@corp.example` (Microsoft 365: also `--other someone@corp.example`).
+2. In the console: *Scans → Scan profiles* → a profile → *Weekly report by e-mail* → recipients, *Save report*,
+   *Send test e-mail*. The result appears there within a minute and in the audit log.
+
+To switch it off for the whole installation, use the same menu or set `mail: {}`.
 
 ### Hardening at a glance
 

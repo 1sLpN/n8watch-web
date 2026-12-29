@@ -42,6 +42,7 @@ from ui import UI  # noqa: E402
 import checks  # noqa: E402
 import report  # noqa: E402
 import inventory  # noqa: E402
+import selection  # noqa: E402
 
 DEFAULT_CFG = "/etc/n8watch/scope.yaml"
 LEGACY_CFG = "/etc/nightwatch/scope.yaml"          # installations before the rename (nightwatch -> n8watch)
@@ -210,22 +211,31 @@ def cmd_check_creds(cfg: dict, args) -> int:
         print("[-] python3-ldap3 missing (apt install python3-ldap3)")
         return 1
     netbios = dom.split(".")[0].upper()
-    print(f"[*] One logon attempt: {netbios}\\{user} at DC {dc} (LDAP 389, otherwise 636)")
+    mode, why = C.ldap_transport(cfg)                        # the same rules as for the scan
+    if mode == "refused":
+        print(f"[-] {why}\n    Or install NetExec (apt install netexec): then the logon is tested via SMB.")
+        return 1
+    print(f"[*] One logon attempt: {netbios}\\{user} at DC {dc} ({why})")
     last = ""
-    for use_ssl, port in ((False, 389), (True, 636)):
-        try:
-            srv = ldap3.Server(dc, port=port, use_ssl=use_ssl, tls=ldap3.Tls(validate=0) if use_ssl else None,
-                               connect_timeout=10)
-            c = ldap3.Connection(srv, user=f"{netbios}\\{user}", password=pw, authentication=ldap3.NTLM)
-            if c.bind():
-                print(f"[+] Logon successful (port {port})")
-                c.unbind()
-                return 0
-            last = f"{c.result.get('description')} {c.result.get('message', '')}".strip()
-            if c.result.get("description") == "invalidCredentials":
-                break  # wrong password: no second attempt on 636 (account lockout)
-        except Exception as e:  # noqa: BLE001
-            last = str(e)
+    try:
+        import ssl
+        ca = cfg["ad"].get("ldaps_ca")
+        tls = ldap3.Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=ca, valid_names=[cfg["ad"]["dc_name"]],
+                        version=ssl.PROTOCOL_TLS_CLIENT) if ca else None
+        srv = ldap3.Server(dc, port=636 if mode == "ldaps" else 389, use_ssl=mode == "ldaps", tls=tls, connect_timeout=10)
+        c = ldap3.Connection(srv, user=f"{netbios}\\{user}", password=pw, authentication=ldap3.NTLM,
+                             auto_bind=False, receive_timeout=30)
+        c.open()
+        if mode == "starttls" and not c.start_tls():
+            raise RuntimeError(f"StartTLS failed: {c.result.get('description')}")
+        der = c.socket.getpeercert(binary_form=True) if mode in ("ldaps", "starttls") else None
+        if C.ntlm_bind_with_cbt(c, der):
+            print("[+] Logon successful")
+            c.unbind()
+            return 0
+        last = f"{(c.result or {}).get('description')} {(c.result or {}).get('message', '')}".strip()
+    except Exception as e:  # noqa: BLE001
+        last = str(e)
     print(f"[-] Logon failed: {last}")
     print("    Username without domain? Password correct? ad.domain correct?")
     return 1
@@ -267,6 +277,8 @@ def cmd_preflight(cfg: dict, args) -> int:
     if (cfg.get("mssql_epa") or {}).get("enabled", True):
         if not ri:
             line("warn", "RelayInformer: missing – the MSSQL EPA check is skipped")
+        elif not C.tool_path(ri[0]):                         # never run as root what others can change
+            line("warn", f"RelayInformer: not protected: {C.UNTRUSTED_TOOLS.get(ri[0], 'not executable')} – the check is skipped")
         else:
             try:
                 t = subprocess.run(ri + ["--help"], capture_output=True, text=True, timeout=60, env=C.tool_env())
@@ -529,17 +541,32 @@ def cmd_run(cfg: dict, args) -> int:
     if not C.tool_path("nmap"):
         print("[-] nmap missing" + (f" or not protected ({C.UNTRUSTED_TOOLS['nmap']})" if "nmap" in C.UNTRUSTED_TOOLS else ""))
         return 1
-    test = bool(args.only or args.target)
+    known = [f["id"] for f in load_catalog(cfg).get("findings", [])]
+    sel = selection.for_run(cfg, known, args.checks, args.label or "")
+    active = selection.runs(sel)
+    test = bool(args.only or args.target or args.checks)
+    if args.checks and not active:
+        print("[-] none of these checks is switched on – nothing to scan")
+        return 2
     if args.only:
         unknown = [s for s in args.only if s not in STEPS]
         if unknown:
             print(f"[-] unknown steps: {', '.join(unknown)}. Possible: {', '.join(STEPS)}")
             return 2
         steps = [s for s in STEPS if s in args.only]
+        idle = [s for s in steps if s not in {"discovery", "tcp", "smb", *selection.steps(active)}]
+        if idle:
+            print(f"[i] steps left out, all their checks are switched off: {', '.join(idle)}")
+            steps = [s for s in steps if s not in idle]
+            if not steps:
+                print("[-] nothing left to scan")
+                return 2
+    elif args.checks:
+        steps = selection.steps(active, hosts=bool(args.target))
     elif args.profile == "discovery":
         steps = ["discovery", "tcp"]
     else:
-        steps = list(STEPS)
+        steps = selection.steps(active, full=True)
     if (args.target and "discovery" not in steps and steps != ["listen"]
             and any(ipaddress.ip_network(t, strict=False).num_addresses > 4 for t in args.target)):
         # otherwise all addresses of the network would count as "alive" (e.g. 254× RelayInformer)
@@ -600,7 +627,8 @@ def cmd_run(cfg: dict, args) -> int:
     r.nxc_max = int(cfg["scan"].get("nxc_max_minutes", 15)) * 60
     log(f"  nmap: --max-rate {cfg['scan'].get('max_rate', 300)}, -{cfg['scan'].get('timing', 'T3')}"
         + (" (overridden for this run)" if (args.max_rate or args.timing) else ""))
-    creds = load_creds(cfg) if CRED_STEPS & set(steps) else {}
+    logon = bool(CRED_STEPS & set(steps)) and any(f in selection.LOGON for f in active)
+    creds = load_creds(cfg) if logon else {}
     if creds.get("AUDIT_PASS"):          # masked everywhere: terminal, run.log, raw output, result, report
         r.add_secret(creds["AUDIT_PASS"])
         UI.secrets = [creds["AUDIT_PASS"]]
@@ -634,7 +662,14 @@ def cmd_run(cfg: dict, args) -> int:
         tools_used = {"error": str(ex)}
     data = {"profile": profile, "started": C.now_iso(), "project": cfg.get("project", ""), "tools": tools_used,
             "scope": cfg["scope"], "scanner": os.uname().nodename, "have_creds": bool(creds.get("AUDIT_USER")),
-            "steps": steps, "targets": args.target or []}
+            "steps": steps, "targets": args.target or [], "selection": sel}
+    if not logon:
+        data["no_logon"] = "no check of this run signs in"
+    if sel["off"]:
+        log(f"  checks: {len(sel['active'])} of {sel['total']} active – switched off: {', '.join(x[-3:] for x in sel['off'])}")
+    if "only" in sel:
+        log(f"  scan profile{' ' + sel['name'] if sel.get('name') else ''}: {len(active)} checks"
+            + (f" – switched off and left out: {', '.join(x[-3:] for x in sel['skipped'])}" if sel["skipped"] else ""))
     if creds_rejected:
         data["creds_rejected"] = creds_rejected
     if auth_exc:
@@ -738,7 +773,7 @@ def cmd_run(cfg: dict, args) -> int:
                                                        "missing": missing}
             log(f"  ! TCP scan stopped by the budget: {len(done)}/{len(live)} hosts finished, {len(missing)} not scanned")
         data["tcp_scanned"] = True
-        if not light:
+        if not light and selection.want(cfg, "052", "053", "054"):
             data["web"] = C.web_versions(r, data["hosts"])
         step_done("tcp")
     for ip in live:
@@ -795,12 +830,16 @@ def cmd_run(cfg: dict, args) -> int:
             for ip in live:
                 H[ip]["ports"].setdefault("1433/tcp", {"state": "open", "service": "ms-sql-s", "product": "", "scripts": {}})
         win = [ip for ip in live if any(p in H.get(ip, {}).get("ports", {}) for p in ("135/tcp", "445/tcp", "1433/tcp"))]
-        data["sql_browser"] = C.sql_browser(r, win if "tcp" in steps and win else list(live))
+        if selection.want(cfg, "017", "021", "047"):
+            data["sql_browser"] = C.sql_browser(r, win if "tcp" in steps and win else list(live))
         inst = C.mssql_instances(data, cfg)
         if args.target:
             inst["targets"] = [t for t in inst["targets"] if t["ip"] in set(live)]
         log(f"   {len(inst['targets'])} instance(s) found, {len(inst['out_of_scope'])} SPN target(s) outside scope")
-        data["mssql_epa"] = C.mssql_epa(r, cfg, creds, inst, (data.get("nxc") or {}).get("smb"))
+        if selection.want(cfg, "047"):
+            data["mssql_epa"] = C.mssql_epa(r, cfg, creds, inst, (data.get("nxc") or {}).get("smb"))
+        elif selection.want(cfg, "021"):
+            data["mssql_open"] = C.mssql_open(r, inst)
         step_done("mssql")
     if "wpad" in steps:
         step_head("wpad", "DNS resolution of wpad")
@@ -841,7 +880,7 @@ def cmd_run(cfg: dict, args) -> int:
     if profile in ("full", "test"):
         prev = [x for x in list_runs(cfg, "full") if x["_dir"] != str(rd)]
         html = report.render(data, load_catalog(cfg), None if test else (prev[-1] if prev else None), [], cfg,
-                             title=("Test run " if test else "Run ") + rd.name, history=prev[-5:-1] if prev else [])
+                             title=(f"{sel['name']} – " if sel.get("name") else "Test run " if test else "Run ") + rd.name, history=prev[-5:-1] if prev else [])
         C.write_private(rd / "report.html", r.redact(html))
         rep = str(rd / "report.html")
         ui.file(f"report:     {rep}")
@@ -1227,6 +1266,9 @@ def main() -> int:
     p.add_argument("--force", action="store_true", help="ignore scan time windows")
     p.add_argument("--only", nargs="+", metavar="STEP", help="only these steps: " + ", ".join(STEPS))
     p.add_argument("--target", nargs="+", metavar="IP/NET", help="only these targets (must be in scope)")
+    p.add_argument("--checks", nargs="+", metavar="NWATCH-ID",
+                   help="only these checks (a scan profile): the steps follow from them, switched-off checks stay off")
+    p.add_argument("--label", metavar="NAME", help="with --checks: name of the scan profile, shown in the result")
     p.add_argument("--max-rate", type=int, metavar="PPS",
                    help="nmap --max-rate for this run only (default: scan.max_rate, e.g. 300)")
     p.add_argument("--timing", choices=["T2", "T3", "T4"], help="nmap timing for this run only (default: scan.timing)")

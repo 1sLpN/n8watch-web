@@ -108,6 +108,25 @@ def main() -> int:
     check(owners == {NOBODY}, f"every file in the database folder belongs to its owner ({owners})")
     check("privileges: files as nobody" in r.stdout, "worker reports the privilege split")
 
+    # active checks: chosen by the unprivileged console, written by the worker as root – only known IDs, plain text
+    code = ("import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); [c.execute(\"INSERT INTO check_selection (fid, active, reason, "
+            "created_by, created_at) VALUES (?, 0, ?, 'nobody', '2026-12-28')\", x) for x in "
+            "(('NWATCH-053', 'no vCenter\\nhere'), ('../../etc/x', 'planted'))]; c.commit()")
+    subprocess.run([sys.executable, "-c", code, str(dbdir / "n8web.db")], preexec_fn=as_nobody, check=True)
+    r = web("-c", str(cfg), "worker", "--once")
+    sel = tmp / "out" / "checks.json"
+    st = os.lstat(sel) if sel.exists() else None
+    txt = sel.read_text() if st else ""
+    check(st is not None and st.st_uid == 0 and st.st_mode & 0o777 == 0o600 and "NWATCH-053" in txt and "planted" not in txt
+          and "\\n" not in txt.split("NWATCH-053")[1].split("}")[0].replace("\\n ", ""),
+          f"active checks: checks.json belongs to root (0600), unknown IDs are left out ({r.returncode})")
+    os.chown(sel, NOBODY, NOBODY)
+    r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import selection; "
+                        "selection.for_run({'output_dir': sys.argv[2]}, ['NWATCH-053'])", str(n8w / "scripts"), str(tmp / "out")],
+                       capture_output=True, text=True, timeout=60)
+    check(r.returncode != 0 and "checks.json" in r.stdout + r.stderr, "active checks: a checks.json of another user stops the scan")
+    os.chown(sel, 0, 0)
+
     # a normal job: n8watch runs as root, its log and the import are written as the folder owner
     queue("10.30.0.125", "wpad")
     r = web("-c", str(cfg), "worker", "--once")

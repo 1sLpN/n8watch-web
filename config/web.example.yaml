@@ -27,6 +27,8 @@ audit_log: ~/.local/share/n8watch-web/audit.jsonl   # one JSON line per change �
 # Every audit entry also as syslog to the SIEM (queued while it is unreachable; state on the Audit page and /healthz).
 # siem: {host: siem.corp.example, port: 514, transport: tcp}
 # siem: {host: relay.corp.example, port: 6514, transport: tls, ca: /etc/n8watch-web/siem-ca.pem}
+# Weekly reports by e-mail: "mail:" belongs only into /etc/n8watch-web/worker.yaml, because the worker sends them
+# (sudo ./setup.sh → Optional setup → mail setup, or docs/INSTALL.md).
 max_accept_days: 365          # longest allowed risk acceptance
 
 # scans on demand – the worker (sudo ./n8web.py worker or the systemd unit) runs them

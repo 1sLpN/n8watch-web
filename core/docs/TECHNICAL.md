@@ -62,6 +62,8 @@ n8watch.py run ──► collectors.py ──► raw/*.txt|xml   (unchanged tool
 | `collectors.py` | Calls nmap, NetExec, onesixtyone, certipy, rpcclient, RelayInformer; parses their output |
 | `webversions.py` | Versions of Exchange, vCenter and ASP.NET over HTTP(S), no logon |
 | `passive.py` | Passive listener for NBT-NS/LLMNR/mDNS |
+| `siem.py` | Audit and run events as syslog, queued while the receiver is away |
+| `deadline.py` | One time limit for a whole network conversation |
 | `checks.py` | Turns the data model into findings – **all decision logic lives here** |
 | `scoring.py` | Exposure score per group and overall |
 | `changes.py` | Comparison with the previous run, device identity |

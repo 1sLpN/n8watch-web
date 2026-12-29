@@ -50,7 +50,7 @@ echo "── 1/7 Prerequisites"
 miss=()
 command -v apache2ctl >/dev/null || miss+=(apache2)
 (( ENTRA )) && [[ ! -f /usr/lib/apache2/modules/mod_auth_openidc.so ]] && miss+=(libapache2-mod-auth-openidc)
-python3 -c 'import jwt, cryptography' 2>/dev/null || miss+=(python3-jwt)
+python3 -I -c 'import jwt, cryptography' 2>/dev/null || miss+=(python3-jwt)
 if (( ${#miss[@]} )); then echo "[-] missing: ${miss[*]} – sudo apt install ${miss[*]}"; exit 1; fi
 if systemctl is-active --quiet nginx 2>/dev/null; then
   echo "[-] nginx is running and would hold port 443 – sudo systemctl disable --now nginx (the package can stay)"; exit 1
@@ -92,7 +92,8 @@ else
 fi
 
 echo "── 4/7 Console configuration"
-KEEP=$(grep -E '^siem:' /etc/n8watch-web/web.yaml 2>/dev/null || true)    # SIEM forwarding set by hand stays
+WEBCFG=/etc/n8watch-web/web.yaml OLDCFG=""
+if [[ -f $WEBCFG ]]; then OLDCFG="$WEBCFG.bak-$(date +%Y%m%d-%H%M%S)"; cp -a "$WEBCFG" "$OLDCFG"; fi
 cat > /etc/n8watch-web/web.yaml <<Y
 # n8watch-web console behind Apache with a sign-in page – written by deploy/install-sso.sh
 auth: signin
@@ -106,7 +107,10 @@ n8watch_dir: /opt/n8watch
 db: $DBDIR/n8web.db
 audit_log: $DBDIR/audit.jsonl
 Y
-[[ -n $KEEP ]] && echo "$KEEP" >> /etc/n8watch-web/web.yaml && echo "    kept: $KEEP"
+if [[ -n $OLDCFG ]]; then      # scan limits, SIEM forwarding and other settings made by hand stay
+  KEPT=$(python3 -I "$SRC/../keep-settings.py" "$OLDCFG" "$WEBCFG") || { echo "[-] settings of $OLDCFG not taken over"; cp -a "$OLDCFG" "$WEBCFG"; exit 1; }
+  echo "    previous file: $OLDCFG${KEPT:+ · kept: $KEPT}"
+fi
 chown root:root /etc/n8watch-web/web.yaml && chmod 644 /etc/n8watch-web/web.yaml
 echo "[+] /etc/n8watch-web/web.yaml"
 

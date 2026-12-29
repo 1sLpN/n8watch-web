@@ -12,13 +12,9 @@ Expected: all lines `[ok ]`, "PASSED". Open `/tmp/selftest.html` in a browser an
 
 ## Stage 1b – install RelayInformer (for MSSQL EPA)
 
-Pinned to a tested version:
-```bash
-sudo apt install -y pipx && pipx install uv
-sudo git clone https://github.com/zyn3rgy/RelayInformer /opt/RelayInformer
-cd /opt/RelayInformer && sudo git checkout 9a33cfdcbaf2f25b80e53fecf37ce221ffca641d
-cd Python && sudo ~/.local/bin/uv sync      # creates .venv, the tool calls .venv/bin/relayinformer directly
-```
+Let the installer do it (`sudo ./install.sh`, step 3/9). It uses the version pinned in `references/tool-pins.yaml`, checks
+the hashes, builds as an unprivileged user and hands the folder to root only after all checks. The tool calls
+`.venv/bin/relayinformer` directly; without that file the check shows "Not checked".
 What RelayInformer does per instance (source reviewed): TDS prelogin, then up to three Windows logons of the
 audit account – one normal, two with deliberately wrong or missing channel binding (with TLS) or
 service binding values (without TLS). Required/Allowed/Off follows from the error messages ("untrusted domain").

@@ -1,0 +1,17 @@
+/* menu with fold-out groups – console pages and the report pages shown in the console */
+.topbar .nav{display:flex;gap:2px;flex-wrap:wrap;align-items:center;overflow:visible}
+.topbar .nav>a,.topbar .nav .nl{display:inline-block;font:12px/1.5 var(--mono);color:var(--muted);padding:6px 10px;border:0;border-bottom:2px solid transparent;border-radius:6px;background:none;cursor:pointer;white-space:nowrap}
+.topbar .nav>a:hover,.topbar .nav .nl:hover{color:var(--ink);background:rgba(128,140,160,.1)}
+.topbar .nav>a.on,.topbar .nav .nl.on{color:var(--ink);background:rgba(128,140,160,.14);border-bottom-color:var(--accent)}
+.topbar .nav a:focus-visible,.topbar .nav .nl:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ng{position:relative}
+.nm{display:none;position:absolute;left:0;top:100%;padding-top:6px;z-index:40}
+.nm>div{width:290px;max-width:80vw;padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:2px}
+.ng.open .nm,html:not(.navjs) .ng:hover .nm,html:not(.navjs) .ng:focus-within .nm{display:block}
+.topbar .nav .nm a{display:flex;flex-direction:column;gap:1px;padding:8px 10px;border-radius:7px;border:0;color:var(--ink);font:13.5px/1.4 var(--sans);white-space:normal;text-decoration:none}
+.nm a b{font-weight:600}.nm a span{font-size:12px;color:var(--muted)}
+.topbar .nav .nm a:hover,.topbar .nav .nm a:focus-visible{background:rgba(128,140,160,.14)}
+.topbar .nav .nm a.on{background:rgba(86,224,191,.12)}
+@media(max-width:760px){
+.ng{position:static}.nm{left:12px;right:12px;top:auto}.nm>div{width:auto;max-width:none}
+}

@@ -103,15 +103,23 @@ document.querySelectorAll("tr.rowlink[data-href]:not([data-panel])").forEach(fun
   bind(document);
   window.addEventListener("popstate", function () { if (wrap) openPanel(location.href, false); });
 })();
-// scan form: targets and steps only for "Hosts or networks", hidden for "Whole scope"
+// scan form: targets and steps only for "Hosts or networks", the list of profiles only for "Scan profile"
 document.querySelectorAll("form input[name=kind]").forEach(function (r) {
   var form = r.form, box = form.querySelector("[data-recheck-only]");
   if (!box) return;
+  var pbox = form.querySelector("[data-profile-only]"), psel = form.querySelector("[data-steps-of]");
   function sync() {
-    var full = form.querySelector("input[name=kind]:checked").value === "full";
-    box.hidden = full;
-    box.querySelectorAll("textarea, input").forEach(function (i) { i.disabled = full; });
+    var kind = form.querySelector("input[name=kind]:checked").value, off = kind !== "recheck";
+    box.hidden = off;
+    box.querySelectorAll("textarea, input").forEach(function (i) { i.disabled = off; });
+    if (pbox) pbox.hidden = kind !== "profile";
+    if (psel) {
+      psel.disabled = kind !== "profile";
+      var o = psel.options[psel.selectedIndex];
+      form.querySelector("[data-steps-out]").textContent = "Targets: " + o.dataset.where + " · steps, set by the profile: " + (o.dataset.steps || "none, all its checks are switched off");
+    }
   }
+  if (psel) psel.addEventListener("change", sync);
   r.addEventListener("change", sync); sync();
 });
 // "select all" checkbox: <input type="checkbox" data-checkall="NAME"> toggles every checkbox name=NAME
@@ -152,7 +160,7 @@ document.querySelectorAll("input[data-checkall]").forEach(function (all) {
       if (p.length > 8) { var s = document.createElement("span"); s.textContent = "+" + (p.length - 8) + " more"; chips.appendChild(s); }
       var n = scope === "hosts" ? p.length : total;
       save.disabled = scope === "hosts" && !p.length;
-      save.textContent = scope === "hosts" && !p.length ? "Choose at least one host" : "Save mark for " + n + " host" + (n === 1 ? "" : "s");
+      save.textContent = scope === "hosts" && !p.length ? "Choose at least one host" : scope === "hosts" ? "Save mark for " + n + " host" + (n === 1 ? "" : "s") : "Save mark for all hosts";
     }
     form.addEventListener("change", update);
     q.addEventListener("input", update);

@@ -12,7 +12,7 @@ This repository is the managed server product: the core in `core/` is the securi
 
 The console imports the core's `result.json` files read-only and uses its modules (`scoring`, `changes`, `history`, `report.why`).
 
-**Features:** import into SQLite and the web UI · marks (reviewed / accepted risk) with audit log · scans on demand (worker) and auto-import · sign-in with Microsoft Entra ID and/or local accounts (password + authenticator app) · audit trail to the SIEM (syslog) · removing devices.
+**Features:** import into SQLite and the web UI · marks (reviewed / accepted risk) with audit log · scans on demand (worker) and auto-import · sign-in with Microsoft Entra ID and/or local accounts (password + authenticator app) · audit trail to the SIEM (syslog) · own views of the current state · weekly reports by e-mail · removing devices.
 
 ## Installation
 
@@ -69,7 +69,7 @@ Configuration, results, database, accounts and sign-in stay as they are; the wiz
 3. **Run the wizard from that folder:** `sudo ./setup.sh` → *Update to this release / roll back* → *update the
    installation to this release*. It always installs the release of the folder it was started from.
 4. **Check:** `systemctl is-active n8web-worker n8web-web apache2` (three times `active`; *Scanner only*: nothing to check), then reload the console
-   (Ctrl+F5).
+   (Ctrl+F5). The footer shows the installed version; the header of the wizard shows the version of its release folder.
 
 Something wrong? The same menu → *roll back to a backup* restores the previous version.
 
@@ -105,7 +105,11 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 <p align="center"><img src="docs/screenshots/trend.png" alt="Runs and trend: key figures and exposure score per run" width="100%"></p>
 
 <details>
-<summary><b>More screenshots</b> – host tiles, findings, finding page, scans, audit log</summary>
+<summary><b>More screenshots</b> – host tiles, findings, finding page, scans, active checks, scan profiles, own view, weekly report, audit log</summary>
+
+**Own view** – a part of the current state; the score stays the one of the whole network
+
+<p align="center"><img src="docs/screenshots/views.png" alt="Creating a view: checks by topic, severity, networks and blocks" width="100%"></p>
 
 **Host tiles** grouped by network
 
@@ -123,6 +127,18 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 
 <p align="center"><img src="docs/screenshots/scans.png" alt="Scans page: new scan and last scans" width="100%"></p>
 
+**Active checks** – which checks run at all, with reasons, templates and what a change means for the full scan
+
+<p align="center"><img src="docs/screenshots/checks.png" alt="Active checks: switches per check, templates and a preview of the change" width="100%"></p>
+
+**Scan profiles** – your own selection of checks, targets and schedule
+
+<p align="center"><img src="docs/screenshots/profiles.png" alt="Scan profiles: checks, targets, steps and schedule of a profile" width="100%"></p>
+
+**Weekly report** – preview of the e-mail and of the full report
+
+<p align="center"><img src="docs/screenshots/report.png" alt="Weekly report: e-mail with key numbers and the full report" width="100%"></p>
+
 **Audit** – every mark, scan and sign-in, optionally forwarded to the SIEM
 
 <p align="center"><img src="docs/screenshots/audit.png" alt="Audit log with active marks" width="100%"></p>
@@ -138,7 +154,66 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 | Report per run | `/report/<run>` – any imported run as the n8watch report |
 | Finding list | All checks of a run with status filter and Δ; the detail page shows devices with evidence, description, fix, trend and history |
 | **Hosts** | Current state per host (incl. re-checks) as tiles or list, grouped by network / OS / worst severity, filters (open, review only, clean, new, re-checked, not seen), side panel per host. The host page shows its findings as tiles like the report grid; a tile opens a panel with the tabs Finding (entry and evidence on this host, comparison), Other hosts, Fix, History and Mark |
+| **Active checks** | Which checks run at all (see [below](#active-checks-and-scan-profiles)) |
+| **Scan profiles** | Named selections of checks with targets and schedule |
 | Fixes | Mitigation catalogue with planning status and the state of the linked findings |
+
+The menu has five entries: *Current state*, *Results* (Findings, Hosts, Fixes), *Scans* (Run and schedule, Active checks,
+Scan profiles), *History* (Runs & trend, Archive) and *Audit*. The groups fold out on mouseover, click, touch and keyboard.
+
+### Active checks and scan profiles
+
+**Active checks** (*Scans → Active checks*) is the one selection for the whole installation. Switch off what does not
+exist in your network, for example the Exchange check without an Exchange server. Operator role, a reason is required,
+every change goes to the audit log.
+
+- A switched-off check **does not run anywhere** – not in the full scan, not in a re-check, not in a profile, not on the
+  command line. Scan steps and queries that no active check needs are left out, so the scan gets shorter. Without any
+  check that needs Active Directory, the audit account does not sign in at all.
+- It counts no points, but it is **never shown as fixed**: score, report and finding list always say "46 of 54 checks
+  active", who switched off what and why, and "Off, was open" for findings that were open before. The trend shows a
+  dashed line where the selection changed, because values before and after are not directly comparable.
+- Two checks are off by default because they need care (NWATCH-043, NWATCH-044); switching them on asks for a
+  confirmation. Five checks could disturb the network or lock accounts and are only ever done by hand (NWATCH-010, 024,
+  036, 037, 039).
+- Templates (Everything, Active Directory, Without AD, Servers and web only) are starting points. After a full scan the
+  page suggests changes, for example when no vCenter was found; nothing changes until you save.
+- The worker writes the selection to `<output_dir>/checks.json` (root, 0600), where scheduled scans read it, too.
+  `checks.disabled` in `scope.yaml` always wins and cannot be undone in the console.
+
+**Scan profiles** (*Scans → Scan profiles*) are parts of the active checks, for example "AD hygiene" every weekday at
+07:00. A profile has checks, targets (whole scope or hosts/networks) and a schedule (by hand, every day, Monday to
+Friday, weekly); the scan steps follow from the checks. It updates only the findings of its own checks. A check that is
+switched off under *Active checks* is greyed out here, is skipped in profiles that contain it and comes back by itself
+when it is switched on again. Scheduled profiles are started by the worker, only inside `schedule.windows` and never two
+scans at once; a start that was missed because the worker was not running is not caught up.
+
+On the command line: `n8watch.py run --checks NWATCH-011 NWATCH-013 [--target …] [--label "AD hygiene"]`.
+
+### Own views
+
+The bar above *Current state* holds your views. **Everything** is the complete page and always there; **+ New view** makes a
+part of it: checks by topic, by scan profile or one by one, severity, networks, and which blocks are shown in which order.
+Everyone can save private views; views for everyone need the analyst role. One view can open first, per person.
+
+- A view only filters and arranges. **The score is the one of the whole network in every view**, and a line on top says
+  "This view shows 6 of 20 open findings" with the way back to everything.
+- With a network filter, a finding that is open only in other networks shows as **Open elsewhere**, not as "No finding".
+- Reports, archive and command line are not affected. Scans are not either: what runs is decided by the active checks.
+
+### Weekly report by e-mail
+
+Every scan profile and the full scan can have a weekly report (*Scans → Scan profiles*, operator role): day, time,
+recipients, content, preview and a test e-mail. It covers only the checks and targets of the profile and shows the state
+after its last finished scan; if none ran for 7 days, the report says so on top.
+
+- The e-mail holds numbers and a link, **no host names**. The full report as an attachment is a switch per profile.
+- The worker sends through Microsoft 365 (app registration with a certificate) or any mail server by SMTP, always encrypted with
+  a checked certificate and only to `allowed_domains`, which an administrator sets
+  on the scanner; the console cannot change them. Without this setup nothing is sent
+  (see [docs/INSTALL.md](docs/INSTALL.md#mail-setup)).
+- A running scan of the profile is waited for until 22:00. After an error there are three more attempts; a report whose day has
+  passed is not sent later. Every sending is in the audit log, every report in the archive.
 
 ### Marks (reviewed / accepted risk)
 
@@ -159,8 +234,9 @@ With sign-in (`auth: signin`) the acting user is the signed-in account; in local
 Tab **Scans**: hosts (IP, network or host name) plus the n8watch steps to run, or the whole scope as a normal full run. Every host page, finding page and the host panel has a **↻ Re-check** button that prefills targets and the steps needed for the open findings (e.g. SMB signing → `tcp, smb`; domain-wide checks → the domain controllers with `ldap`/`certipy`).
 
 - The web app only queues a job. The **worker** (root) re-checks the target against the n8watch scope, runs `n8watch.py run --target … --only … --force`, shows the output live, imports the result and logs start/end in the audit log. One job at a time, a timeout per job, cancel stops the process group.
-- Not offered on demand: `listen` (15 minutes of passive listening) and `udp`. Settings: `scan_steps`, `scan_max_addresses`, `scan_any_time`, `allow_full_scan`, `scan_timeout_min` in `config/web.yaml`.
+- Not offered on demand: `listen` (15 minutes of passive listening) and `udp`. Settings: `scan_steps`, `scan_max_addresses`, `scan_any_time`, `allow_full_scan`, `scan_timeout_min` in `config/web.yaml`; the worker applies them too and always takes the stricter value of its own and the console's.
 - The worker also imports every new run automatically (including the scheduled ones) – no manual `import` needed any more.
+- **Scan profile** as the target starts one of your [scan profiles](#active-checks-and-scan-profiles).
 - *Last scans* lists every run with what it changed in the current state (fixed / still open / unreachable).
 
 **Worker setup.** The worker runs as root, so it only starts from protected paths (root-owned, not writable by others, including every parent folder): n8watch in `/opt/n8watch` (its `install.sh` offers that), the worker code in `/opt/n8watch-web`, its config in `/etc/n8watch-web/worker.yaml`. `sudo deploy/install-worker.sh <your-user>` sets this up and installs the systemd unit; start it with `sudo systemctl enable --now n8web-worker`. WSL needs systemd enabled (`/etc/wsl.conf`: `[boot] systemd=true`). By hand: `sudo python3 -I /opt/n8watch-web/n8web.py -c /etc/n8watch-web/worker.yaml worker` (`-I` is required; `PYTHONPATH`, `PYTHONHOME`, `LD_PRELOAD` … are refused). For a quick lab test from your home folder: `sudo python3 -I ./n8web.py worker --allow-unprotected-paths` (refused under systemd). The web app itself keeps running from your folder as your user.
@@ -234,7 +310,7 @@ wizard (development, lab): [docs/INSTALL.md](docs/INSTALL.md#running-the-console
 ## Testing without real data
 
 ```bash
-python3 tools/make-demo.py --n8watch core --out /tmp/n8web-demo           # 6 demo runs from the n8watch self-test
+python3 tools/make-demo.py --n8watch core --out ~/n8web-demo              # 6 demo runs from the n8watch self-test
 python3 tests/selftest.py --n8watch core                                   # import + all pages, no root, no network
 ```
 
@@ -275,9 +351,9 @@ Everything comes from the distribution, so `apt upgrade` keeps it current. Step 
 
 | Role | May |
 |---|---|
-| viewer | read everything |
-| analyst | + marks (reviewed, accepted risk) |
-| operator | + on-demand scans, retiring devices |
+| viewer | read everything, own private views |
+| analyst | + marks (reviewed, accepted risk), views for everyone |
+| operator | + on-demand scans, active checks and scan profiles, weekly reports, retiring devices |
 
 **Entra ID.** App registration with redirect URIs `https://<host>/oauth2/callback` and `https://<host>/`, app roles
 `n8watch.viewer|analyst|operator`, delegated `openid email profile`, *assignment required*. `install-sso.sh` asks once
@@ -286,7 +362,8 @@ button (`/oauth2/login`, which also requires an n8watch role); afterwards Apache
 console verifies it itself (RS256 against Entra's keys, tenant, audience, expiry) and takes name and role from it. A
 client-sent `Authorization` header never reaches the console. Entra endpoints are fixed in the config: outbound only
 to `login.microsoftonline.com`. The session lasts as long as the ID token (about 1 h); the sign-in page then forwards
-returning Microsoft users silently.
+returning Microsoft users silently. A role that is withdrawn or changed in Entra therefore takes effect with the next
+token, at the latest after about an hour; `sudo systemctl restart apache2` ends all Microsoft sessions at once.
 
 **Local accounts.** Created only on the server, never in the web:
 
@@ -316,6 +393,9 @@ n8web/state.py                  current state: latest full run + re-checks + las
 n8web/trend.py                  key figures and charts for Runs & trend
 n8web/hosts.py                  host view of the current state (findings per device, identity conflicts)
 n8web/marks.py                  marks (reviewed / accepted), effect on the score, audit log, SIEM forwarding
+n8web/checksel.py               active checks, templates, suggestions, scan profiles and their schedule
+n8web/views.py                 own views of the current state: selection, private or shared, start view
+n8web/reports.py               weekly reports: mail settings, schedule, sending (worker only)
 n8web/jobs.py                   scan jobs: validation, queue, worker (systemd scope per job, import, archive)
 n8web/retired.py                removed devices: leave the current state, back when a scan finds them again
 n8web/auth.py                   who is acting: no sign-in (tunnel), or Entra ID token check + roles
@@ -327,7 +407,7 @@ deploy/                         install-core-worker.sh (core + worker), worker u
 deploy/install-sso.sh           HTTPS + sign-in: Apache (TLS), Entra ID (mod_auth_openidc) and/or local accounts
 docs/INSTALL.md                 installation guide · docs/HARDENING.md security measures · docs/screenshots/
 tools/release.sh                release with mandatory gates · tools/merge-locks.py SBOM input · tools/make-demo.py demo runs · tools/make-favicon.py favicon
-tests/selftest.py               end-to-end test · tests/security_test.py security rules · tests/vm_systemd_test.py on the scanner
+tests/selftest.py               end-to-end test (runs tests/checks_test.py: active checks, profiles; tests/views_reports_test.py: views, reports) · tests/security_test.py security rules · tests/vm_systemd_test.py on the scanner
 .github/workflows/ci.yml        CI: test suites, lock-file, secret and pip-audit checks · tests/requirements-test.lock test-only deps
 ```
 

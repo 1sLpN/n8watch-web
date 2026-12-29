@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build demo runs (result.json) from the n8watch self-test data – no network, no root, no real data.
 
-  python3 tools/make-demo.py --n8watch core --out /tmp/n8web-demo     (default: core/ of this repository)
+  python3 tools/make-demo.py --n8watch core --out ~/n8web-demo     (default: core/ of this repository)
 
 Runs the n8watch self-test with report.render() replaced, takes the four runs it builds (two older ones,
 the previous and the current one) and adds two more variations. The result looks like <output_dir>/runs/.
@@ -14,6 +14,7 @@ import copy
 import io
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -34,8 +35,9 @@ def core_dir(arg: str, repo: Path) -> Path:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n8watch", default="core", help="n8watch core folder (default: core/ of this repository)")
-    ap.add_argument("--out", default="/tmp/n8web-demo", help="target folder (runs/ is created inside)")
+    ap.add_argument("--out", help="target folder (runs/ is created inside); default: a new private folder")
     a = ap.parse_args()
+    a.out = a.out or tempfile.mkdtemp(prefix="n8web-demo-")
     root = core_dir(a.n8watch, REPO)
     sys.path.insert(0, str(root / "scripts"))
     sys.path.insert(0, str(root / "tests"))

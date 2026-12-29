@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Active checks{% endblock %}
+{% block main %}
+{% set op = ident.can('operate') %}
+<div class="hero">
+  <div class="eyebrow">Active checks · base selection</div>
+  <h1>Which checks fit your network?</h1>
+  <div class="meta-row">
+    <div><span class="k">Active</span><span data-n-on>{{ want|length }}</span> of {{ sel.total }}</div>
+    <div><span class="k">Switched off</span><span data-n-off>{{ sel.total - sel.manual|length - want|length }}</span></div>
+    <div><span class="k">By hand only</span>{{ sel.manual|length }}</div>
+    <div><span class="k">Rules</span>switched-off checks do not run anywhere · only this selection sets the score</div>
+  </div>
+</div>
+{% if waiting %}<div class="note" role="status">{{ waiting }}</div>{% endif %}
+
+{% if sugs and op %}
+<section class="card">
+  <h2>Suggestions from the last full scan</h2>
+  <div class="sugs">
+  {% for s in sugs %}
+    <div class="note">
+      <div><b class="ink">{{ s.head }}</b><br>{{ s.text }}</div>
+      <div class="acts"><a class="btn small" href="/checks?sug={{ s.kind }}" data-sug="{{ s.fid }}" data-to="{{ 1 if s.on else 0 }}" data-why="{{ s.why }}">{{ 'Switch on' if s.on else 'Switch off' }}</a>
+      <form method="post" action="/checks/hint" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ s.kind }}"><button class="link">Keep as is</button></form></div>
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<form method="post" action="/checks" class="row" data-checks>
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sig" value="{{ sig }}">
+<section class="card" style="flex:2 1 620px;padding:16px 0 0;gap:0">
+  {% if op %}<div class="filters" style="padding:0 16px 10px"><span class="muted small">Template</span>
+    {% for t in tpls %}<a class="chip" href="/checks?tpl={{ t.key }}" data-tpl="{{ t.on|join(' ') }}" data-why="{{ t.why }}">{{ t.name }}</a>{% endfor %}
+  </div>{% endif %}
+  <div class="filters js-only" style="padding:0 16px 14px" hidden>
+    <input type="search" data-q placeholder="Filter by ID or title…" aria-label="Filter checks">
+    {% for k, v in [('', 'All'), ('off', 'Switched off'), ('care', 'Needs care'), ('manual', 'By hand')] %}<button type="button" class="chip{{ ' on' if not k }}" data-show="{{ k }}">{{ v }}</button>{% endfor %}
+  </div>
+  {% for key, name, _ids in topics %}
+  <div class="topic" data-topic>
+    <div class="th">
+      <input type="checkbox" role="switch" class="sw js-only" data-all aria-label="All checks in {{ name }}" hidden{{ ' disabled' if not op }}>
+      <h2 class="t2"><span>{{ name }}</span> <span class="mono small muted" data-cnt></span></h2>
+      <button type="button" class="fold js-only" data-fold aria-expanded="true" aria-label="Show or hide {{ name }}" hidden>▾</button>
+    </div>
+    <div data-body>
+    {% for r in rows if r.topic == key %}
+      {% set o = r.off %}
+      <div class="ck{{ ' off' if r.fid not in want }}" data-row="{{ r.fid }}" data-text="{{ r.fid }} {{ r.title|lower }}" data-needs="{{ r.needs|join(' ') }}" data-was="{{ 1 if r.active else 0 }}" data-open="{{ 1 if r.open else 0 }}" data-kind="{{ 'manual' if r.manual else 'care' if r.care else '' }}" data-title="{{ r.title }}">
+        {% if r.manual %}<span class="st hand">by hand</span>
+        {% else %}<input type="checkbox" role="switch" class="sw" id="on-{{ r.fid }}" name="on" value="{{ r.fid }}"{{ ' checked' if r.fid in want }}{{ ' disabled' if r.locked or not op }} aria-label="{{ r.fid }} {{ r.title }}">{% endif %}
+        <span class="mono small muted">{{ r.fid }}</span>
+        <span class="ti"><a href="/findings/{{ r.fid }}">{{ r.title }}</a>
+          {% if r.manual %}<span class="why">could disturb the network or lock accounts – never runs automatically</span>
+          {% elif r.locked %}<span class="why">switched off in scope.yaml on the scanner (checks.disabled), can only be changed there</span>
+          {% elif o and o.src == 'console' %}<span class="why">{{ o.reason }} · {{ sel.rows[r.fid].created_by|person }} · {{ o.at|dt('%d %b %Y') }}{% if r.open %} · <b class="wasopen">was open</b>{% endif %}</span>
+          {% elif o %}<span class="why">off by default, needs care</span>{% endif %}</span>
+        <span class="sv sev-{{ r.sev }}">{{ r.sev }}</span><span class="sp">{{ r.needs|join(' ') }}</span>
+        {% if r.care and not r.active and not r.locked and op %}
+        <div class="cardx warn care" data-care><b>Careful with this check</b>
+          <div class="small">{{ {'NWATCH-043': 'Uses an extra NetExec module that you should review first. It signs in with the audit account.', 'NWATCH-044': 'Sends the password of the audit account to every SSH host in ad.auth_scope, without checking the host key. Whoever runs or replaces such a host can read it. Repeated failed logons can lock the account.'}[r.fid] }}</div>
+          <div class="acts"><label class="rad"><input type="checkbox" name="care" value="{{ r.fid }}"> Switch on anyway</label><button type="button" class="link js-only" data-leave hidden>Leave off</button></div></div>
+        {% endif %}
+      </div>
+    {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+  <p class="muted hide" data-none style="padding:0 16px 16px">No check matches this filter.</p>
+</section>
+
+<section class="card stick" style="flex:1 1 320px">
+  <h2>What this changes</h2>
+  <div class="kv"><span class="muted">Checks</span><span><b class="mono">{{ sel.active|length }}</b> → <b class="mono" data-n-on>{{ want|length }}</b> active</span>
+  <span class="muted">Open findings not counted</span><b class="mono" data-n-open>–</b></div>
+  <div class="js-only" hidden><div class="fl">Steps of the full scan</div><div class="steps" data-steps="{{ steps_all|join(' ') }}"></div>
+  <div class="muted small" data-stepnote></div></div>
+  <div data-newoff hidden><div class="fl">Newly switched off</div><div class="list newoff" data-newoff-list></div></div>
+  {% if op %}
+  <div data-whys>{% for fid, w in why|dictsort %}<input type="hidden" name="why_{{ fid }}" value="{{ w }}">{% endfor %}</div>
+  <label class="fld" data-reason>Reason for switching off (at least {{ min_reason }} characters, shown in the report)<input name="reason" maxlength="300" placeholder="e.g. no FTP servers in this network"></label>
+  <div class="acts end" data-acts><a class="btn" href="/checks">Discard</a><button type="submit" class="btn primary" data-save>Save selection</button></div>
+  <div class="muted small" data-clean>Every change is written to the audit log with name, time and reason.</div>
+  {% else %}<div class="muted small">Changing the selection needs the operator role – you are {{ ident.role }}.</div>{% endif %}
+</section>
+</form>
+{% endblock %}
+{% block scripts %}<script src="/static/checks.js"></script>{% endblock %}

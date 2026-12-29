@@ -1,0 +1,22 @@
+{% set s = rep.s %}{% set on = rep.mail.on %}{% set dis = ' disabled' if not op or not on else '' %}
+<section class="card" id="report">
+  <h2>Weekly report by e-mail</h2>
+  {% if not on %}<div class="note">{% if rep.mail.error %}<span class="wasopen">The mail settings on the scanner are not usable: {{ rep.mail.error }}</span>{% else %}Not set up yet. The administrator chooses how e-mail is sent and the allowed domains on the scanner: <span class="mono">sudo ./setup.sh</span> → Optional setup → mail setup. Until then nothing is sent.{% endif %}</div>{% endif %}
+  <form method="post" action="/reports/{{ rep.pid }}" class="markform">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label class="rad"><input type="checkbox" class="sw" role="switch" name="active" value="1"{{ ' checked' if s.active }}{{ ' disabled' if not op or not (on or s.active) }}> <b>Send every week</b></label>
+  <div class="when"><label>Day <select name="day" class="sel"{{ ' disabled' if not op }}>{% for d in rep.days %}<option value="{{ loop.index0 }}"{{ ' selected' if s.day == loop.index0 }}>{{ d }}</option>{% endfor %}</select></label>
+  <label>Time <input type="time" name="time" class="sel" value="{{ s.time }}" required{{ ' disabled' if not op }}></label>
+  <span class="small muted">{% if cur and cur.schedule == 'none' %}This profile is started by hand. Without a scan in the last 7 days the report says so at the top.{% else %}Shows the state after the last finished scan.{% endif %}</span></div>
+  <label class="fld">Recipients, separated by commas{% if on %} – only addresses in {{ rep.mail.domains|join(', ') }}{% endif %}<input name="recipients" class="mono" maxlength="3000" value="{{ s.recipients|join(', ') }}" placeholder="{{ 'it-security@' ~ rep.mail.domains[0] if on else 'it-security@example.org' }}"{{ dis }}></label>
+  <fieldset><legend class="fl">What goes into the report</legend><div class="acts">{% for k, n in rep.parts %}<label class="rad"><input type="checkbox" name="part" value="{{ k }}"{{ ' checked' if k in s.parts }}{{ ' disabled' if not op }}> {{ n }}</label>{% endfor %}</div></fieldset>
+  <fieldset><legend class="fl">What the e-mail contains</legend>
+  <label class="rad"><input type="radio" name="attach" value="0"{{ ' checked' if not s.attach }}{{ ' disabled' if not op }}> Numbers and a link. No host names; the details are only in the console, after signing in.</label>
+  <label class="rad"><input type="radio" name="attach" value="1"{{ ' checked' if s.attach }}{{ ' disabled' if not op }}> <span style="flex:none">Also the full report as an attachment.</span> <span class="wasopen">It names devices and their weak spots; anyone who gets the e-mail can read and forward it.</span></label></fieldset>
+  {% if on %}{% if rep.mail.cert and rep.mail.cert.warn %}<div class="small wasopen">E-mail through Microsoft 365: {{ rep.mail.cert.warn }}.</div>{% endif %}<div class="muted small">{{ 'Microsoft 365' if rep.mail.via == 'microsoft365' else 'Mail server ' ~ rep.mail.server }}, encrypted. Sender {{ rep.mail['from'] }}.{% if not rep.mail.url %} No link in the e-mail: mail.console_url is not set.{% endif %}</div>{% endif %}
+  {% if rep.last %}<div class="small{{ ' wasopen' if rep.last.status == 'failed' or rep.last.error else ' muted' }}">Last{{ ' test' if rep.last.kind == 'test' }} e-mail: {% if rep.last.status == 'sent' %}sent {{ rep.last.sent_at|dt }}{% elif rep.last.status == 'queued' %}waiting to be sent{% else %}not sent ({{ rep.last.created_at|dt }}){% endif %}{% if rep.last.error %} – {{ rep.last.error }}{% endif %}</div>{% endif %}
+  <div class="acts end"><a class="btn" href="/reports/{{ rep.pid }}/preview">Preview</a>
+  {% if op %}{% if s.saved and s.recipients and on %}<button type="submit" class="btn" form="reptest">Send test e-mail</button>{% endif %}<button type="submit" class="btn primary">Save report</button>{% endif %}</div>
+  </form>
+  {% if op %}<form method="post" action="/reports/{{ rep.pid }}/test" id="reptest"><input type="hidden" name="csrf" value="{{ csrf }}"></form>{% endif %}
+</section>

@@ -9,6 +9,7 @@
   <div class="hosthead" style="margin:4px 0 6px"><h1>{{ title }}</h1>
   {% if recheck and ident.can('operate') %}<div class="hostactions"><a class="btn primary" href="{{ recheck }}">↻ Re-check {{ 'via the domain controllers' if recheck_dom else 'affected hosts' }}</a></div>{% endif %}</div>
   <div class="muted small">{{ f.n_affected or 0 }} affected (counted) · {{ f.points or 0 }} points{% if f.calc %} ({{ f.calc }}){% endif %}</div>
+  {% if f.off %}<div class="note" style="margin-top:8px"><b class="ink">This check is switched off</b>: {{ f.off.reason }}{% if f.off.at %} ({{ f.off.by }}, {{ f.off.at|dt('%d %b %Y') }}){% endif %}. It does not run and does not count.{% if f.was %} Last result{% if f.was.as_of %} of {{ f.was.as_of|dt('%d %b %Y') }}{% endif %}: {{ f.was.status|status|lower }}{% if f.was.n %}, {{ f.was.n }} affected{% endif %}.{% if f.was.status in ('OPEN', 'REVIEW') %} Not counted does not mean fixed.{% endif %}{% endif %} <a href="/checks">Active checks</a></div>{% endif %}
   {% for x in rc %}<div class="mono small" style="color:#57b8ff">↻ {{ x }}</div>{% endfor %}
 </div>
 </div>
@@ -28,14 +29,14 @@
   {% endfor %}
   </tbody></table></div>
   {% else %}<p class="muted">{{ 'No affected entries in this run.' if f.status else 'Not part of this run.' }}</p>{% endif %}
-  {% if f.note %}<div class="note">{{ f.note }}</div>{% endif %}
+  {% if f.note and not f.off %}<div class="note">{{ f.note }}</div>{% endif %}
   {% if f.method %}<div class="muted small">Method: {{ f.method }}</div>{% endif %}
 </section>
 
 <section class="card">
   <h2>Mark</h2>
   {{ marklist(marks_here, '/findings/' ~ fid, csrf, 'No mark on this finding yet.') }}
-  {% if ident.can('mark') %}
+  {% if ident.can('mark') and not f.off %}
   <details{{ ' open' if not marks_here }}><summary class="small" style="cursor:pointer;color:var(--accent)">New mark</summary>
   <div style="margin-top:10px">{{ markhosts(fid, mark_hosts, '/findings/' ~ fid, csrf, max_days, today) }}</div></details>
   {% endif %}

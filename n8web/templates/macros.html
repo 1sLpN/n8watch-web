@@ -51,7 +51,7 @@
 <form method="post" action="/marks" class="markform mh" data-markhosts>
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="fid" value="{{ fid }}">
   <fieldset><legend class="fl">Applies to</legend>
-    <div class="seg2"><label><input type="radio" name="scope" value="all" checked> All affected ({{ hosts|length }})</label><label><input type="radio" name="scope" value="hosts"> Choose hosts</label></div>
+    <div class="seg2"><label><input type="radio" name="scope" value="all" checked> All hosts, also later ones</label><label><input type="radio" name="scope" value="hosts"> Choose hosts</label></div>
   </fieldset>
   <div class="mh-pick" data-mh-pick>
     <input type="search" class="mh-q" data-mh-q placeholder="Search name, IP or OS …" aria-label="Search hosts">

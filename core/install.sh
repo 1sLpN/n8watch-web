@@ -34,8 +34,8 @@ yesno() {
   __a=${__a:-$__def}
   [[ ${__a,,} == j* || ${__a,,} == y* ]]
 }
-valid_ip()  { python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$1" 2>/dev/null; }
-valid_net() { python3 -c 'import ipaddress,sys; [ipaddress.ip_network(n.strip(), strict=False) for n in sys.argv[1].split(",") if n.strip()]' "$1" 2>/dev/null; }
+valid_ip()  { python3 -I -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$1" 2>/dev/null; }
+valid_net() { python3 -I -c 'import ipaddress,sys; [ipaddress.ip_network(n.strip(), strict=False) for n in sys.argv[1].split(",") if n.strip()]' "$1" 2>/dev/null; }
 backup()    { cp -p "$1" "$1.bak-$STAMP" && ok "backup: $1.bak-$STAMP"; }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ done
 head_ "3/9 RelayInformer for the MSSQL EPA check"
 RI_DIR=""
 EPA_ON=false
-pin() { python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); [d:=d[k] for k in sys.argv[2:]]; print(d)" \
+pin() { python3 -I -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); [d:=d[k] for k in sys.argv[2:]]; print(d)" \
         "$NW_DIR/references/tool-pins.yaml" "$@"; }
 if yesno "Install RelayInformer (needed for NWATCH-047 MSSQL EPA)?" y; then
   RI_REPO=$(pin relayinformer repo); RI_COMMIT=$(pin relayinformer commit); RI_TREE=$(pin relayinformer tree)
@@ -117,7 +117,7 @@ if yesno "Install RelayInformer (needed for NWATCH-047 MSSQL EPA)?" y; then
   if [[ -n $RI_BASE ]]; then
     UVENV=/opt/n8watch-tools/uv
     install -d -o root -g root -m 755 /opt/n8watch-tools
-    python3 -m venv --clear "$UVENV"
+    python3 -I -m venv --clear "$UVENV"
     printf 'uv==%s --hash=sha256:%s\n' "$UVV" "$UVH" > "$UVENV/requirements.txt"
     "$UVENV/bin/pip" install -q --require-hashes --only-binary :all: --no-deps -r "$UVENV/requirements.txt"
     chown -R root:root "$UVENV" && chmod -R go-w "$UVENV"
@@ -132,7 +132,7 @@ if yesno "Install RelayInformer (needed for NWATCH-047 MSSQL EPA)?" y; then
        && asnobody git -C "$BUILD/src/RelayInformer" -c advice.detachedHead=false checkout --quiet "$RI_COMMIT" \
        && [[ $(asnobody git -C "$BUILD/src/RelayInformer" rev-parse HEAD) == "$RI_COMMIT" ]] \
        && [[ $(asnobody git -C "$BUILD/src/RelayInformer" rev-parse 'HEAD^{tree}') == "$RI_TREE" ]] \
-       && python3 - "$NW_DIR/references/tool-pins.yaml" "$BUILD/src/RelayInformer" <<'PY'
+       && python3 -I - "$NW_DIR/references/tool-pins.yaml" "$BUILD/src/RelayInformer" <<'PY'
 import hashlib, sys, yaml
 pins = yaml.safe_load(open(sys.argv[1]))["relayinformer"]["files"]
 bad = [f for f, h in pins.items() if hashlib.sha256(open(f"{sys.argv[2]}/{f}", "rb").read()).hexdigest() != h]
@@ -180,7 +180,7 @@ if $WRITE_CONF; then
   [[ -z $DEF_DOM ]] && DEF_DOM="$(awk '/^(search|domain)/{print $2; exit}' /etc/resolv.conf 2>/dev/null || true)"
   while :; do ask DOM "AD domain (FQDN, e.g. corp.local)" "$DEF_DOM"; [[ $DOM == *.* ]] && break; err "Please enter an FQDN"; done
 
-  DEF_DC="$(python3 -c 'import socket,sys
+  DEF_DC="$(python3 -I -c 'import socket,sys
 try: print(socket.gethostbyname(sys.argv[1]))
 except Exception: pass' "$DOM")"
   while :; do ask DCIP "IP of a domain controller" "$DEF_DC"; valid_ip "$DCIP" && break; err "Not a valid IP"; done
@@ -202,7 +202,7 @@ except Exception: pass' "$DOM")"
   [[ -f $CONF ]] && backup "$CONF"
   NW_PROJ="$PROJ" NW_DOM="$DOM" NW_DC="$DCIP" NW_IF="$IFACE" NW_SCOPE="$SCOPE" NW_EXCL="$EXCL" NW_WIN="$WINDOWS" \
   NW_EGRESS="$EGRESS" NW_RI="$RI_DIR" NW_EPA="$EPA_ON" NW_CREDS="$CREDS" NW_OUT="$OUT" \
-  python3 - "$NW_DIR/config/scope.example.yaml" "$CONF.new" <<'PY'
+  python3 -I - "$NW_DIR/config/scope.example.yaml" "$CONF.new" <<'PY'
 import os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 E = os.environ
@@ -276,11 +276,13 @@ ok "$OUT"
 
 # ── 7 Self-test ──────────────────────────────────────────────────────────────
 head_ "7/9 Self-test (offline)"
-if python3 "$NW_DIR/tests/selftest.py" --html /tmp/n8watch-selftest.html | tail -1 | grep -q PASSED; then
+STDIR=$(mktemp -d)                      # not a fixed name in /tmp: root writes the file
+if python3 -I "$NW_DIR/tests/selftest.py" --html "$STDIR/selftest.html" | tail -1 | grep -q PASSED; then
   ok "self-test passed"
 else
-  err "self-test failed: python3 $NW_DIR/tests/selftest.py"
+  err "self-test failed: python3 -I $NW_DIR/tests/selftest.py"
 fi
+rm -rf "$STDIR"
 
 # ── 8 Check credentials + preflight ──────────────────────────────────────────
 head_ "8/9 Checks"

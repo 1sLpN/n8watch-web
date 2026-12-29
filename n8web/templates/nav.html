@@ -1,0 +1,12 @@
+<nav class="nav" aria-label="Main">
+{% for n in NAV %}
+{% if n|length == 3 %}
+  <a href="{{ n[2] }}"{% if nav == n[0] %} class="on"{% endif %}>{{ n[1] }}</a>
+{% else %}
+  {% set inside = nav in n[1]|map(attribute=0)|list %}
+  <div class="ng"><button type="button" class="nl{{ ' on' if inside }}" aria-expanded="false">{{ n[0] }} <span aria-hidden="true">▾</span></button>
+    <div class="nm"><div>{% for m in n[1] %}<a href="{{ m[2] }}"{% if nav == m[0] %} class="on"{% endif %}><b>{{ m[1] }}</b><span>{{ m[3] }}</span></a>{% endfor %}</div></div>
+  </div>
+{% endif %}
+{% endfor %}
+</nav>

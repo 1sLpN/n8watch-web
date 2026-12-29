@@ -38,7 +38,10 @@ else
 fi
 chown root:root /etc/n8watch-web/worker.yaml && chmod 600 /etc/n8watch-web/worker.yaml
 
-install -d -o "$WUSER" -g "$(id -gn "$WUSER")" -m 700 "$DBDIR"
+# with the rights of the web user: a link in their home never makes root create or hand over a folder elsewhere
+[[ ! -L $DBDIR ]] || { echo "[-] $DBDIR is a symlink – refusing"; exit 1; }
+runuser -u "$WUSER" -- install -d -m 700 "$DBDIR"
+[[ $(stat -c %U "$DBDIR") == "$WUSER" ]] || { echo "[-] $DBDIR does not belong to $WUSER"; exit 1; }
 sed "s|@DBDIR@|$DBDIR|" "$SRC/deploy/n8web-worker.service" > /etc/systemd/system/n8web-worker.service
 chmod 644 /etc/systemd/system/n8web-worker.service
 systemctl daemon-reload

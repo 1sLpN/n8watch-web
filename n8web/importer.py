@@ -76,7 +76,7 @@ def _run_hosts(data: dict) -> dict:
                    "os": (smb.get(ip) or {}).get("os") or h.get("os") or "", "ports": _ports(h)}
     for f in data.get("findings", []):
         for a in f.get("affected", []):
-            m = IP_RE.search(a)
+            m = None if a.startswith("AD: ") else IP_RE.search(a)       # AD text is not an address of the scan
             if m and m.group(1) not in out:
                 out[m.group(1)] = {"device": f"ip:{m.group(1)}", "name": "", "source": "", "os": "", "ports": []}
     return out
@@ -126,7 +126,7 @@ def import_run(con, run_dir: Path, catalog: dict, ncfg: dict, force: bool = Fals
                          p.get("group", ""), p.get("severity", "")))
             rows = []
             for a in sorted(set(x.get("affected") or [])):
-                m = IP_RE.search(a)
+                m = None if a.startswith("AD: ") else IP_RE.search(a)
                 rows.append((rid, x["id"], a, m.group(1) if m else "", changes._key(a, names)))
             con.executemany("INSERT INTO affected VALUES (?,?,?,?,?)", rows)
     return "updated" if old else "new"
