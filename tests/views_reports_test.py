@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email import message_from_bytes, policy
 from pathlib import Path
 from urllib.parse import parse_qs, unquote_plus, urlencode
@@ -208,6 +208,8 @@ def main() -> int:
     pid = CS.save_profile(con, cfg, "selftest", {"name": "Relay checks"}, ["NWATCH-001", "NWATCH-041", "NWATCH-006", "NWATCH-015"], [], order, {"include": ["10.0.0.0/8"], "exclude": []}, [])
     form = [("active", "1"), ("day", str(datetime.now().weekday())), ("time", "00:00"), ("recipients", "team@example.org"), ("part", "nums"), ("part", "diff"), ("part", "finds"), ("attach", "0")]
     check("not set up" in post(f"/reports/{pid}", form)[0] and "Not set up yet" in cl.get(f"/profiles?p={pid}").text, "without mail settings nothing can be switched on")
+    t = cl.get(f"/profiles?p={pid}").text
+    check("disabled title=\"Needs the mail setup" in t and "the preview</a> already shows" in t and "err=" in post(f"/reports/{pid}/test", form)[0], "test button is shown but off, with the reason")
 
     def worker():
         out = []
@@ -220,7 +222,8 @@ def main() -> int:
     check("s3cret" not in meta and "password" not in meta and json.loads(meta)["on"], "the console learns server and domains, never the password")
     check("err=" in post(f"/reports/{pid}", [x if x[0] != "recipients" else ("recipients", "a@other.org") for x in form])[0], "console refuses a foreign domain")
     check(post(f"/reports/{pid}", form, vw)[1].status_code == 403 and post(f"/reports/{pid}/test", [], an)[1].status_code == 403, "settings and test e-mail need the operator role")
-    check("weekly report saved" in post(f"/reports/{pid}", form)[0] and "team@example.org" in cl.get(f"/profiles?p={pid}").text, "settings saved")
+    check("disabled title=\"Needs the mail setup" not in cl.get(f"/profiles?p={pid}").text, "test button usable once mail is set up")
+    check("report saved" in post(f"/reports/{pid}", form)[0] and "team@example.org" in cl.get(f"/profiles?p={pid}").text, "settings saved")
     worker()
     check(not srv.got, "saved after today's time: nothing before next week")
 
@@ -275,6 +278,23 @@ def main() -> int:
         return last()
     x = test_mail()
     check(x["status"] == "sent" and srv.got[-1][1]["Subject"].startswith("Test: "), "test e-mail from the console")
+    n_set = lambda: sum('"report.settings"' in ln for ln in (tmp / "audit.jsonl").read_text().splitlines())  # noqa: E731
+    f2 = [x for x in form if x[0] != "active"] + [("cycle", "monthly"), ("test_to", "me@example.org")]
+    k0 = n_set()
+    loc, _ = post(f"/reports/{pid}/test", f2)
+    worker()
+    pg = cl.get(f"/profiles?p={pid}").text
+    check("test e-mail queued" in loc and srv.got[-1][0] == ["me@example.org"] and "monthly report" in srv.got[-1][1]["Subject"]
+          and RP.settings(con, pid)["recipients"] == ["team@example.org"], "test only to one address, with what was just entered")
+    check("e-mail to me@example.org" in pg and 'formaction="/reports/' in pg and pg.index("Delete profile") < pg.index("Targets")
+          and pg.index("Save report") < pg.index("Save and send test"), "Enter saves and sends nothing; the page shows the result; Delete profile stands at the top")
+    post(f"/reports/{pid}/test", f2)
+    check(n_set() == k0 + 1, "unchanged settings make no second audit entry")
+    check("err=" in post(f"/reports/{pid}/test", [("test_to", "a@other.org")])[0] and "err=" in post(f"/reports/{pid}", form + [("cycle", "hourly")])[0], "refused: foreign test address, unknown cycle")
+    check(post(f"/reports/{pid}/test", f2, an)[1].status_code == 403 and n_set() == k0 + 1, "analyst: no test, nothing saved")
+    worker()
+    post(f"/reports/{pid}", form + [("cycle", "weekly")])
+    set_(attach=1)
     with con:                                                     # somebody changes the database directly
         con.execute("INSERT INTO report_log (profile_id, kind, day, status, recipients, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
                     (pid, "test", "2026-01-01", "queued", '["spy@other.org"]', "x", RP._now()))
@@ -297,7 +317,7 @@ def main() -> int:
     # ---- content ----------------------------------------------------------------------------------------------
     started = datetime.fromisoformat(con.execute("SELECT MAX(started) FROM runs WHERE profile='full'").fetchone()[0]).replace(tzinfo=None)
     b = app.state.report_build(0, None, started + timedelta(days=2))["data"]
-    check(not b["old"] and b["diff"] is not None and b["nums"]["new"] is not None, f"changes since last week: {b['nums']['new']} new, {b['nums']['fixed']} fixed")
+    check(not b["old"] and b["diff"] is not None and b["nums"]["new"] is not None, f"changes since {b['since']}: {b['nums']['new']} new, {b['nums']['fixed']} fixed")
     late = app.state.report_build(0, None, started + timedelta(days=9))
     check(late["data"]["old"] and late["data"]["diff"] is None and "No scan in the last 7 days" in late["html"] and "Nothing changed" not in late["html"]
           and "no new scan" in RP.subject(late["data"]), "no scan for a week: said at the top, changes “not known”")
@@ -311,10 +331,44 @@ def main() -> int:
     check(ipsx == {tgt} and one["targets"] == tgt + "/32", f"only the targets of the profile: {ipsx}")
     check(cl.get(f"/reports/{p2}/preview").status_code == 200 and vw.get("/reports/0/preview").status_code == 200 and cl.get("/reports/999/preview").status_code == 404
           and cl.get("/archive/reports/..%2f..%2fn8web.db").status_code == 404, "preview; no other files through the archive address")
-    s = {"active": 1, "day": 0, "time": "07:00", "updated_at": "2026-12-01T00:00:00+00:00"}
+    s = {"active": 1, "cycle": "weekly", "day": 0, "time": "07:00", "updated_at": "2026-12-01T00:00:00+00:00"}
     mon = datetime(2026, 12, 28, 7, 0)
     check(RP.due_at(s, mon) and RP.due_at(s, mon + timedelta(hours=5)) and not RP.due_at(s, mon - timedelta(minutes=1)) and not RP.due_at(s, mon + timedelta(days=1))
           and not RP.due_at({**s, "active": 0}, mon), "due: from the time on, the same day, never on another day")
+    def days(cycle, day=0, n=70):                            # every day on which it is sent, one after the other
+        out, prev = [], None
+        for i in range(n):
+            t = datetime(2026, 12, 1, 7, 0) + timedelta(days=i)
+            if RP.due_at({**s, "cycle": cycle, "day": day}, t, prev):
+                prev = t.strftime("%Y-%m-%d")
+                out.append(prev[2:])
+        return out
+    wd = [datetime.strptime(x, "%y-%m-%d").weekday() for x in days("weekdays")]
+    check(len(days("daily")) == 70 and set(wd) == {0, 1, 2, 3, 4} and len(wd) == 50, "every day and Mon to Fri")
+    check(days("biweekly") == ["26-12-07", "26-12-21", "27-01-04", "27-01-18", "27-02-01"] and days("monthly", 3) == ["26-12-03", "27-01-07", "27-02-04"],
+          f"every 2 weeks also over New Year, monthly on the first chosen day: {days('monthly', 3)}")
+
+    def logged(day, sent):
+        with con:
+            con.execute("DELETE FROM report_log")
+            con.execute("INSERT INTO report_log (profile_id, kind, day, status, recipients, created_by, created_at, sent_at) VALUES (0,'weekly',?,?,'[]','x','x',?)",
+                        (day, "sent" if sent else "failed", sent))
+    runs_ = [datetime.fromisoformat(r[0]).replace(tzinfo=None) for r in con.execute("SELECT COALESCE(NULLIF(finished,''),started) FROM runs WHERE profile='full' ORDER BY started")]
+    z = lambda t: t.astimezone(timezone.utc).isoformat(timespec="seconds")  # noqa: E731
+    with con:
+        con.execute("INSERT OR REPLACE INTO reports (profile_id, active, cycle, day, time, recipients, parts, attach, updated_by, updated_at) "
+                    "VALUES (0,1,'daily',0,'07:00','[]','[\"nums\",\"diff\"]',0,'x','2026-01-01T00:00:00+00:00')")
+    a_, b_ = runs_[-2] - timedelta(hours=1), runs_[-1] + timedelta(hours=30)
+    logged(a_.strftime("%Y-%m-%d"), z(a_))
+    r1 = app.state.report_build(0, None, b_)
+    check(r1["data"]["diff"] is not None and r1["data"]["since"] == a_.strftime("%Y-%m-%d") and "New since" not in r1["html"] and f"new since {r1['data']['since']}" in r1["html"]
+          and RP.subject(r1["data"]).startswith("n8watch daily report"), "counted since the last report that was sent, nothing in between is lost")
+    logged(b_.strftime("%Y-%m-%d"), None)
+    r2 = app.state.report_build(0, None, b_ + timedelta(days=1))["data"]
+    check(r2["noscan"] and r2["nums"]["new"] is None and "no new scan" in RP.subject(r2) and not r2["old"], "daily report without a scan in between: “not known”, not 0")
+    check(RP.next_at(con, RP.settings(con, 0), datetime(2026, 12, 28, 8, 0)) == datetime(2026, 12, 29, 7, 0), "the next report is shown")
+    with con:
+        con.execute("DELETE FROM reports WHERE profile_id=0")
     with con:
         con.execute("DELETE FROM report_log")
         con.execute("INSERT INTO jobs (kind, targets, steps, created_by, created_at, status, profile_id) VALUES ('profile','[]','[]','x','x','running',?)", (pid,))

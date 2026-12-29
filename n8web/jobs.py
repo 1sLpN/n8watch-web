@@ -619,7 +619,7 @@ def scan_running(ncfg: dict) -> bool:
 
 
 def run_job(con, cfg: dict, job, ncfg: dict, log=print, privs=None, idle=None) -> None:
-    """idle: called about every 30 s while the scan runs (weekly reports do not wait for a long scan)."""
+    """idle: called about every 30 s while the scan runs (reports by e-mail do not wait for a long scan)."""
     from . import config, importer, marks
     jid = job["id"]
     scope = {k: (ncfg.get("scope") or {}).get(k) or [] for k in ("include", "exclude")} if ncfg else {}
@@ -799,12 +799,12 @@ def archive(cfg: dict, force: bool = False) -> list[str]:
 
 
 def report_tick(con, cfg: dict, pv=None, log=print, most: int = 20) -> None:
-    """Weekly reports by e-mail: queue what is due, send what is queued. Never stops the scans."""
+    """Reports by e-mail: queue what is due, send what is queued. Never stops the scans."""
     from . import reports
     try:
         reports.tick(con, cfg, lambda pid, parts: _app(cfg).report_build(pid, parts), log=log, root=pv.root if pv else None, most=most)
     except Exception as ex:  # noqa: BLE001
-        log(f"[!] weekly reports: {type(ex).__name__}: {ex}")
+        log(f"[!] reports by e-mail: {type(ex).__name__}: {ex}")
 
 
 def worker(cfg: dict, once: bool = False, log=print, unsafe_ok: bool = False, _selftest: bool = False) -> int:

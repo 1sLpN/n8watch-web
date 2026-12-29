@@ -807,17 +807,21 @@ def create_app(cfg: dict) -> FastAPI:
         return out
     app.state.archive_tick = archive_tick
 
-    # ---- weekly report of a scan profile (reports.py) ----------------------------------------------------------
-    def state_at(key, upto: str):
-        """The current state as it was at a point in time: the last full run before it plus its re-checks, with today's
+    # ---- report of a scan profile by e-mail (reports.py) -------------------------------------------------------
+    def done_at(rid) -> datetime:
+        r = run_row(rid)
+        return (_parse(r["finished"]) or _parse(r["started"])).astimezone()
+
+    def state_at(key, upto: datetime):
+        """The current state as it was at a point in time: the last full run finished before it plus its re-checks, with today's
         selection and marks – so only real changes of the network count. None = no full run before it."""
         from . import state
-        fr = [x for x in full_runs() if run_row(x)["started"] < upto]
+        fr = [x for x in full_runs() if done_at(x) < upto]
         if not fr:
             return None
         cb = carried_base(fr[-1], key[6], key[7])
-        rcs = [r["id"] for r in q("SELECT id FROM runs WHERE profile='test' AND started>? AND started<? ORDER BY started, id",
-                                  run_row(fr[-1])["started"], upto)]
+        rcs = [r["id"] for r in q("SELECT id FROM runs WHERE profile='test' AND started>? ORDER BY started, id",
+                                  run_row(fr[-1])["started"]) if done_at(r["id"]) < upto]
         m = state.merge(cb["data"], [data(x) for x in rcs], cat["findings"], ckey=cb["ckey"])
         sel = selection_now()
         return M.apply(CS.mask(m["data"], sel, was_open(sel)), M.active(con), m["ckey"])[0]
@@ -861,23 +865,25 @@ def create_app(cfg: dict) -> FastAPI:
         rank = {x: i for i, x in enumerate(("critical", "high", "medium", "low", "info"))}
         opened.sort(key=lambda f: (rank.get(f["sev"], 9), -f["points"], f["fid"]))
         # last scan that covered this profile: its own last run or the last full run
-        starts = [_parse(run_row(k[0])["started"])]
+        rid = k[0]
         if pid:
-            r = con.execute("SELECT MAX(r.started) t FROM jobs j JOIN runs r ON r.id=j.run_id WHERE j.profile_id=? AND j.status='done'", (pid,)).fetchone()
-            starts.append(_parse(r["t"]) if r["t"] else None)
-        scan = max(x.astimezone() for x in starts if x)
+            r = con.execute("SELECT r.id FROM jobs j JOIN runs r ON r.id=j.run_id WHERE j.profile_id=? AND j.status='done' ORDER BY r.started DESC LIMIT 1",
+                            (pid,)).fetchone()
+            rid = max(rid, r["id"], key=done_at) if r else rid
+        scan = _parse(run_row(rid)["started"]).astimezone()
         old = now - scan > timedelta(days=7)
+        rs = RP.settings(con, pid)
+        upto = RP.since(con, rs, now)
+        noscan, since_ = done_at(rid) <= upto, upto.strftime("%Y-%m-%d")
         diff, why = None, ""
-        if old:
-            why = "Not known, because no scan ran in the last 7 days."
+        if noscan:
+            why = f"Not known, because no scan has finished since {since_}."
         else:
-            upto = now - timedelta(days=7)
-            ref = state_at(k, upto.isoformat(timespec="seconds"))
+            ref = state_at(k, upto)
             if not ref:
-                why = "Not known yet, because there is no full scan from a week ago to compare with."
+                why = f"Not known yet, because there is no full scan from before {since_} to compare with."
             else:
-                since = upto.strftime("%Y-%m-%d")
-                inv = {r["last_ip"]: {"new": (r["first_seen"] or "") > since} for r in q("SELECT last_ip, first_seen FROM devices")}
+                inv = {r["last_ip"]: {"new": (r["first_seen"] or "") > since_} for r in q("SELECT last_ip, first_seen FROM devices")}
                 diff = []
                 ids = {f["id"]: f for f in sel_}
                 for r in (changes.compare({**eff, "inventory": inv}, ref) or {}).get("rows", []):
@@ -898,12 +904,14 @@ def create_app(cfg: dict) -> FastAPI:
                     fixes.append({"id": mid, "title": mm.get("title") or mid, "where": mm.get("where") or "",
                                   "fids": [x for x in mm.get("findings") or [] if x in openf]})
         y, w, _d = now.isocalendar()
-        return {"pid": pid, "name": p["name"], "date": now.strftime("%Y-%m-%d"), "made": now.strftime("%Y-%m-%d %H:%M"), "week": f"{y}-W{w:02d}",
+        return {"pid": pid, "name": p["name"], "date": now.strftime("%Y-%m-%d"), "made": now.strftime("%Y-%m-%d %H:%M"), "kind": RP.KIND[rs["cycle"]],
+                "period": {"weekly": f"{y}-W{w:02d}", "biweekly": f"{y}-W{w:02d}", "monthly": now.strftime("%Y-%m")}.get(rs["cycle"], now.strftime("%Y-%m-%d")),
+                "since": since_, "noscan": noscan,
                 "n_checks": len(sel_), "targets": ", ".join(p["targets"][:6]) + (f" +{len(p['targets']) - 6}" if len(p["targets"]) > 6 else "") or "whole scope",
                 "scan": scan.strftime("%Y-%m-%d %H:%M"), "old": old, "open": opened, "review": review, "unchecked": unchecked,
                 "diff": diff, "diff_why": why, "fixes": fixes[:8], "n_fixes": len(fixes),
                 "hosts": sorted(per_host.values(), key=lambda h: (-len(h["fids"]), h["name"] or h["ip"])),
-                "parts": [(a_, b_) for a_, b_ in RP.PARTS if a_ in (parts or RP.DEFAULTS["parts"])],
+                "parts": [(a_, f"Changes since {since_}" if a_ == "diff" else b_) for a_, b_ in RP.PARTS if a_ in (parts or RP.DEFAULTS["parts"])],
                 "nums": {"open": len(opened), "new": None if diff is None else sum(len(x["new"]) for x in diff),
                          "fixed": None if diff is None else sum(len(x["fixed"]) for x in diff), "hosts": len(per_host)}}
 
@@ -924,7 +932,8 @@ def create_app(cfg: dict) -> FastAPI:
     def report_form(pid: int, name: str, draft: dict | None = None) -> dict:
         mail = meta("mail", {}) or {}
         s_ = {**RP.settings(con, pid), **(draft or {})}
-        return {"pid": pid, "name": name, "mail": mail, "s": s_, "last": RP.last(con, pid), "parts": RP.PARTS, "days": CS.DAYS}
+        return {"pid": pid, "name": name, "mail": mail, "s": s_, "last": RP.last(con, pid), "parts": RP.PARTS, "days": CS.DAYS,
+                "cycles": RP.CYCLES, "next": RP.next_at(con, s_)}
 
     def _report_profile(pid: int) -> str:
         p = CS.profile(con, pid) if pid else {"name": "Full scan"}
@@ -941,18 +950,22 @@ def create_app(cfg: dict) -> FastAPI:
             RP.save(wcon(), cfg, user, pid, name, form, request.state.form_lists, meta("mail", {}) or {})
         except RP.ReportError as ex:
             return _back(back, err=str(ex))
-        return _back(back, msg="weekly report saved")
+        return _back(back, msg="report saved")
 
     @app.post("/reports/{pid}/test")
     async def report_test(request: Request, pid: int):
-        await _form(request)
+        """Saves what is entered and sends a test of exactly that. Without the settings (only the token) a test of the saved ones."""
+        form = await _form(request)
         user, name = who(request, "operate"), _report_profile(pid)
         back = {"back": f"/profiles?p={pid or 'full'}"}
         try:
-            RP.queue_test(wcon(), cfg, user, pid, name, meta("mail", {}) or {})
+            mail = meta("mail", {}) or {}
+            if "time" in form and mail.get("on"):
+                RP.save(wcon(), cfg, user, pid, name, form, request.state.form_lists, mail)
+            RP.queue_test(wcon(), cfg, user, pid, name, mail, str(form.get("test_to") or ""))
         except RP.ReportError as ex:
             return _back(back, err=str(ex))
-        return _back(back, msg="test e-mail queued – the worker sends it in a few seconds, reload the page to see the result")
+        return _back(back, msg="saved, test e-mail queued – the worker sends it in a few seconds, reload the page to see the result")
 
     @app.get("/reports/{pid}/preview", response_class=HTMLResponse)
     def report_preview(request: Request, pid: int):
@@ -1579,8 +1592,8 @@ def create_app(cfg: dict) -> FastAPI:
                       rep=None if new else report_form(cur_["id"] if cur_ else 0, cur_["name"] if cur_ else "Full scan"), rep_on=rep_on())
 
     def rep_on() -> dict:
-        """{profile: "every Monday, 07:00"} of the active weekly reports (0 = full scan)."""
-        return {r["profile_id"]: RP.when(dict(r)) for r in q("SELECT profile_id, day, time FROM reports WHERE active=1")}
+        """{profile: "every Monday, 07:00"} of the active reports by e-mail (0 = full scan)."""
+        return {r["profile_id"]: RP.when(dict(r)) for r in q("SELECT profile_id, cycle, day, time FROM reports WHERE active=1")}
 
     @app.post("/profiles")
     async def profile_save(request: Request):

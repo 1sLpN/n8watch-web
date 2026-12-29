@@ -23,7 +23,7 @@ these scripts print.
 | Scan scope | Credentialed access fixed to the job's targets before the first logon; the DC outside the targets gets one logon check, logged as an infrastructure exception | `AUD-007` (core) |
 | Results | Findings close only after a successful, complete check (per service and instance); positive results always count; same device name on several addresses = identity conflict | `AUD-001`, `AUD-002` |
 | Audit trail | Every mark, scan, sign-in and removal in the database and as JSON lines; optionally as syslog to the SIEM (TCP, or TLS with certificate check), queued while unreachable, NOT_VERIFIED until the first transfer | `AUD-008` |
-| Weekly reports | Only the root worker sends; mail settings and allowed recipient domains live in `worker.yaml`, not in the console. TLS 1.2+ with a checked certificate, no unencrypted mode; password file root-only 0600; every address checked again before sending; no host names in the e-mail unless the attachment is switched on; at most 10 test e-mails per hour | `views_reports_test.py` |
+| Reports by e-mail | Only the root worker sends; mail settings and allowed recipient domains live in `worker.yaml`, not in the console. TLS 1.2+ with a checked certificate, no unencrypted mode; password file root-only 0600; every address checked again before sending; no host names in the e-mail unless the attachment is switched on; at most 10 test e-mails per hour | `views_reports_test.py` |
 | Services | Worker: bounded capability set, system-call filter, no namespaces, private devices. Console: no capabilities, no privileged system calls, W^X, own processes only. Apache: unneeded modules disabled | `AP-06` checks |
 | Service account | The console runs as a service account without sudo or login shell (`deploy/migrate-service-account.sh`); the installer warns otherwise | `AP-06 service account` |
 | Releases | Only through gates: clean tree, lockfiles with hashes, secret patterns, gitleaks, pip-audit, all test suites, name filter, CycloneDX SBOM of console and core | `tools/release.sh` |
@@ -34,7 +34,7 @@ these scripts print.
   foreign name is taken for that device; simultaneous duplicates are shown as identity conflicts.
 - Sign-in limits live in the console process; a restart resets them. Account lockout after failed codes is stored.
 - Syslog with `transport: tcp` is unencrypted; use `transport: tls` where the receiver (or a relay in front of it) accepts TLS.
-- A weekly report sent as an attachment names devices and their findings and is no longer under the console's control.
+- A report sent as an attachment names devices and their findings and is no longer under the console's control.
   Leave the attachment off unless the mailbox is protected accordingly.
 - The worker runs as root (raw sockets for nmap, root-owned scanner data) with a bounded capability set.
 - Local mode (`auth: local`) has no sign-in – loopback / SSH tunnel only.

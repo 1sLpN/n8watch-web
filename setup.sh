@@ -661,7 +661,7 @@ v_mail() { [[ $1 =~ ^[A-Za-z0-9_%+=~.-]+@([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*
 v_domains() { local x; [[ -n ${1//[ ,]/} ]] || { err "at least one domain"; return 1; }
   for x in ${1//,/ }; do v_fqdn "$x" 2>/dev/null || { err "not a domain: $x"; return 1; }; done; }
 v_url0() { [[ -z $1 || $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] || { err "an address like https://n8watch.corp.example"; return 1; }; }
-do_mail() {   # weekly reports: only the root worker sends, so the settings live in worker.yaml alone
+do_mail() {   # reports by e-mail: only the root worker sends, so the settings live in worker.yaml alone
   title "Mail setup"
   [[ -f $WORKERCFG && -f $WEBOPT/n8web/m365.py ]] || { err "needs the installed worker of this version – run the update first (menu 2)"; return 1; }
   hint "Always encrypted. Reports go only to addresses in the domains you name here. Nothing is sent before an operator"
@@ -779,7 +779,7 @@ print(json.dumps(m))' "$WEBOPT" "$from" "$doms" "$url" "${kv[@]}") || { err "set
   yset "$WORKERCFG" .mail "$lit" && ok "$WORKERCFG"
   systemctl restart n8web-worker 2>/dev/null || true
   if yesno "Send a test e-mail now?" y; then mail_test || true; fi
-  hint "Next: console → Scans → Scan profiles → choose a profile → Weekly report by e-mail."
+  hint "Next: console → Scans → Scan profiles → choose a profile → Report by e-mail."
 }
 mail_test() {
   local to other="" extra=()

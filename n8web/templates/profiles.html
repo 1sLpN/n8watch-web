@@ -27,7 +27,7 @@
 <section class="card">
   <form method="post" action="/profiles" class="markform" data-profile data-busy='{{ busy|tojson }}' data-hoststeps="{{ host_steps|join(' ') }}">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ f.id or '' }}">
-  <h2>{{ f.name if f.id else 'New profile' }}</h2>
+  <div class="acts" style="justify-content:space-between"><h2>{{ f.name if f.id else 'New profile' }}</h2>{% if op and f.id %}<button type="submit" class="btn" form="delprof">Delete profile</button>{% endif %}</div>
   <div class="two"><label class="fld">Name<input name="name" required minlength="2" maxlength="60" value="{{ f.name }}"{{ ' disabled' if not op }}></label>
   <label class="fld">Description (optional)<input name="note" maxlength="200" value="{{ f.note or '' }}"{{ ' disabled' if not op }}></label></div>
   {% set hosts = f.targets or f.where == 'hosts' or not allow_full %}
@@ -51,10 +51,10 @@
     <span class="small wasopen" data-over>{% if f.over %}Overlaps with {{ f.over|join(', ') }}. It waits until the other scan has finished.{% endif %}</span></div>
     <div class="muted small">Time of the scanner. The worker must be running at that time – a missed start is not caught up.</div>
   </fieldset>
-  {% if op %}<div class="acts end">{% if f.id %}<button type="submit" class="btn" form="delprof">Delete profile</button><a class="btn" href="/scans?profile={{ f.id }}">Use in a new scan</a>{% endif %}<button type="submit" class="btn primary">Save profile</button></div>
+  {% if op %}<div class="acts end">{% if f.id %}<a class="btn" href="/scans?profile={{ f.id }}">Use in a new scan</a>{% endif %}<button type="submit" class="btn primary">Save profile</button></div>
   {% else %}<div class="muted small">Changing profiles needs the operator role – you are {{ ident.role }}.</div>{% endif %}
   </form>
-  {% if op and f.id %}<form method="post" action="/profiles/{{ f.id }}/delete" id="delprof" data-confirm="Delete the profile {{ f.name }}? Its results stay."><input type="hidden" name="csrf" value="{{ csrf }}"></form>{% endif %}
+  {% if op and f.id %}<form method="post" action="/profiles/{{ f.id }}/delete" id="delprof" data-confirm="Delete the profile {{ f.name }}? {{ 'Its schedule and its report by e-mail end, its ' if f.schedule != 'none' or f.id in rep_on else 'Its ' }}results stay."><input type="hidden" name="csrf" value="{{ csrf }}"></form>{% endif %}
 </section>
 {% endif %}
 {% if rep %}{% include "weekly_form.html" %}{% endif %}

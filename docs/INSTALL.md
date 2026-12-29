@@ -88,7 +88,7 @@ The warning "<user> has administrator rights" is expected here – on a server u
 | VM | Kali Linux (rolling), 2 vCPU, 4 GB RAM, 40 GB disk, static IP, DNS record for `<host>` |
 | User | a normal Linux user with sudo (`<web-user>`), not root |
 | Inbound | TCP 22 and 443 from `<admin-net>` only (network firewall and nftables) |
-| Outbound | the package mirrors; the scan targets; with Entra ID also HTTPS to `login.microsoftonline.com`; with weekly reports the mail server (TCP 587 or 465) |
+| Outbound | the package mirrors; the scan targets; with Entra ID also HTTPS to `login.microsoftonline.com`; with reports by e-mail the mail server (TCP 587 or 465) |
 | Audit account | normal domain user without admin rights, only for n8watch (e.g. `svc-n8watch`) |
 | Domain CA | root certificate of your AD CA as PEM (LDAPS and the server certificate) |
 | Entra ID (optional) | permission to create app registrations and grant admin consent |
@@ -490,8 +490,8 @@ On the mail server: allow this sender from the scanner's address, for these doma
 1. By hand only: `sudo systemctl restart n8web-worker` while no scan is running. Wrong settings are named in its journal and on
    the page *Scan profiles*. Test: `sudo python3 -I /opt/n8watch-web/n8web.py -c /etc/n8watch-web/worker.yaml mail --to
    you@corp.example` (Microsoft 365: also `--other someone@corp.example`).
-2. In the console: *Scans → Scan profiles* → a profile → *Weekly report by e-mail* → recipients, *Save report*,
-   *Send test e-mail*. The result appears there within a minute and in the audit log.
+2. In the console: *Scans → Scan profiles* → a profile → *Report by e-mail* → recipients, how often, then
+   *Save and send test e-mail* (to one address or all recipients). The result appears there within a minute and in the audit log.
 
 To switch it off for the whole installation, use the same menu or set `mail: {}`.
 

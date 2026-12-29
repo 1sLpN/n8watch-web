@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Weekly report – preview{% endblock %}
+{% block title %}Report by e-mail – preview{% endblock %}
 {% block main %}
 {% include "weekly_css.html" %}
-<div class="hero"><div class="eyebrow">Weekly report · preview</div><h1>{{ d.name }}</h1>
+<div class="hero"><div class="eyebrow">{{ d.kind|capitalize }} · preview</div><h1>{{ d.name }}</h1>
 <div class="muted">What would be sent right now. <a href="/profiles?p={{ pid or 'full' }}#report">Back to the settings</a></div></div>
 <div class="row">
 <section class="card" style="flex:1 1 360px;min-width:0"><h2>E-mail</h2>

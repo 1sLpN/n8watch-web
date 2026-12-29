@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Reports by e-mail can be sent every day, Mon to Fri, weekly, every 2 weeks or monthly. Existing reports stay weekly. The page
+  shows when the next one is due.
+- A test e-mail can go to a single address instead of all recipients, and shows exactly what is entered in the form. The
+  button is always visible and says what is missing.
+
+### Changed
+
+- New and fixed findings in a report are counted since the last report that was sent, with its date, instead of always 7 days.
+- *Delete profile* stands at the top of a scan profile and says that its schedule and report end as well.
+
 ## [1.1.0] – 2026-12-29
 
 ### Added

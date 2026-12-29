@@ -1,4 +1,4 @@
-"""Weekly report by e-mail, one per scan profile (and one for the full scan).
+"""Report by e-mail, one per scan profile (and one for the full scan), daily to monthly.
 
 The console only stores settings and test requests. The root worker sends: it alone reads the mail settings (worker.yaml), checks
 every address again against mail.allowed_domains and always uses an encrypted connection with a checked certificate. Without
@@ -34,13 +34,15 @@ import re
 import stat
 import time
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import m365
 
-PARTS = (("nums", "Key numbers"), ("diff", "Changes since last week"), ("finds", "Open findings"), ("hosts", "Affected hosts"),
+PARTS = (("nums", "Key numbers"), ("diff", "Changes since the last report"), ("finds", "Open findings"), ("hosts", "Affected hosts"),
          ("fixes", "What to do next"))
-DEFAULTS = {"active": 0, "day": 0, "time": "07:00", "recipients": [], "parts": ["nums", "diff", "finds", "fixes"], "attach": 0}
+CYCLES = (("daily", "Every day"), ("weekdays", "Mon to Fri"), ("weekly", "Weekly"), ("biweekly", "Every 2 weeks"), ("monthly", "Monthly"))
+KIND = {"daily": "daily report", "weekdays": "daily report", "weekly": "weekly report", "biweekly": "two-week report", "monthly": "monthly report"}
+DEFAULTS = {"active": 0, "cycle": "weekly", "day": 0, "time": "07:00", "recipients": [], "parts": ["nums", "diff", "finds", "fixes"], "attach": 0}
 MAX_TO = 20
 TESTS_PER_HOUR = 10
 RETRY_MIN = (5, 15, 60)            # minutes until the next attempt; after the last one the report counts as failed
@@ -156,7 +158,50 @@ def settings(con, pid: int) -> dict:
 
 def when(s: dict) -> str:
     from .checksel import DAYS
-    return f"every {DAYS[s['day']]}, {s['time']}"
+    d = DAYS[s["day"]]
+    return {"daily": "every day", "weekdays": "Mon to Fri", "weekly": f"every {d}", "biweekly": f"every 2 weeks on {d}",
+            "monthly": f"first {d} of the month"}[s["cycle"]] + f", {s['time']}"
+
+
+def last_day(con, pid: int, before: str = "9999") -> str | None:
+    """Day of the latest scheduled report of this profile, sent or not."""
+    return con.execute("SELECT MAX(day) FROM report_log WHERE kind='weekly' AND profile_id=? AND day<?", (pid, before)).fetchone()[0]
+
+
+def on_day(s: dict, d: date, prev: str | None) -> bool:
+    """Is a report due on this day? prev: day of the one before (every 2 weeks counts from there; the first one comes at once)."""
+    if s["cycle"] == "daily":
+        return True
+    if s["cycle"] == "weekdays":
+        return d.weekday() < 5
+    if d.weekday() != s["day"]:
+        return False
+    if s["cycle"] == "biweekly":
+        return not prev or (d - date.fromisoformat(prev)).days >= 13
+    return s["cycle"] == "weekly" or d.day <= 7
+
+
+def next_at(con, s: dict, now: datetime | None = None) -> datetime | None:
+    if not s["active"]:
+        return None
+    now = now or datetime.now()
+    h, m = map(int, s["time"].split(":"))
+    prev = last_day(con, s["profile_id"])
+    for i in range(63):
+        at = (now + timedelta(days=i)).replace(hour=h, minute=m, second=0, microsecond=0)
+        if at > now and on_day(s, at.date(), prev):
+            return at
+    return None
+
+
+def since(con, s: dict, now: datetime) -> datetime:
+    """What counts as new: everything after the last scheduled report that was sent, otherwise after one cycle ago."""
+    r = con.execute("SELECT MAX(sent_at) FROM report_log WHERE kind='weekly' AND status='sent' AND profile_id=? AND day<?",
+                    (s["profile_id"], now.strftime("%Y-%m-%d"))).fetchone()[0]
+    if r and datetime.fromisoformat(r) < now:
+        return datetime.fromisoformat(r).astimezone()
+    days = {"daily": 1, "weekdays": {0: 3, 6: 2}.get(now.weekday(), 1), "weekly": 7, "biweekly": 14, "monthly": 30}[s["cycle"]]
+    return now - timedelta(days=days)
 
 
 def save(con, cfg: dict, user: str, pid: int, name: str, form: dict, lists: dict, mail: dict) -> None:
@@ -171,6 +216,9 @@ def save(con, cfg: dict, user: str, pid: int, name: str, form: dict, lists: dict
         to = old["recipients"]
     if active and not to:
         raise ReportError("please enter at least one recipient")
+    cycle = str(form.get("cycle") or old["cycle"])
+    if cycle not in KIND:
+        raise ReportError("please choose how often the report is sent")
     if str(form.get("day")) not in tuple("0123456"):
         raise ReportError("please choose a day")
     hm = str(form.get("time") or "")
@@ -179,29 +227,36 @@ def save(con, cfg: dict, user: str, pid: int, name: str, form: dict, lists: dict
     parts = [k for k, _n in PARTS if k in lists.get("part", [])]
     if not parts:
         raise ReportError("choose at least one part of the report")
-    attach = 1 if form.get("attach") == "1" else 0
+    new = {"active": active, "cycle": cycle, "day": int(form["day"]), "time": hm, "recipients": to, "parts": parts,
+           "attach": 1 if form.get("attach") == "1" else 0}
+    if old["saved"] and all(old[k] == v for k, v in new.items()):
+        return                                                  # nothing changed: no entry, and a report due today stays due
+    attach = new["attach"]
     with con:
-        con.execute("INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?,?,?,?,?)",
-                    (pid, active, int(form["day"]), hm, json.dumps(to), json.dumps(parts), attach, user, _now()))
-        marks.audit(con, cfg, user, "report.settings", name, {"profile": pid, "active": bool(active), "day": int(form["day"]), "time": hm,
+        con.execute("INSERT OR REPLACE INTO reports (profile_id, active, day, time, recipients, parts, attach, updated_by, updated_at, cycle) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (pid, active, new["day"], hm, json.dumps(to), json.dumps(parts), attach, user, _now(), cycle))
+        marks.audit(con, cfg, user, "report.settings", name, {"profile": pid, "active": bool(active), "cycle": cycle, "day": new["day"], "time": hm,
                                                               "recipients": to, "parts": parts, "attach": bool(attach)})
 
 
-def queue_test(con, cfg: dict, user: str, pid: int, name: str, mail: dict) -> int:
+def queue_test(con, cfg: dict, user: str, pid: int, name: str, mail: dict, only: str = "") -> int:
+    """only: addresses for this test instead of the recipients of the report"""
     from . import marks
     s = settings(con, pid)
     if not mail.get("on"):
         raise ReportError(mail.get("error") or "the mail server is not set up on the scanner yet")
-    if not s["recipients"]:
-        raise ReportError("please save at least one recipient first")
+    to = addresses(only, mail["domains"]) or s["recipients"]
+    if not to:
+        raise ReportError("please enter an address for the test e-mail or at least one recipient")
     hour = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
     with con:
         con.execute("BEGIN IMMEDIATE")
         if con.execute("SELECT COUNT(*) FROM report_log WHERE kind='test' AND created_at>?", (hour,)).fetchone()[0] >= TESTS_PER_HOUR:
             raise ReportError(f"at most {TESTS_PER_HOUR} test e-mails per hour")
         i = con.execute("INSERT INTO report_log (profile_id, kind, day, status, recipients, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
-                        (pid, "test", datetime.now().strftime("%Y-%m-%d"), "queued", json.dumps(s["recipients"]), user, _now())).lastrowid
-        marks.audit(con, cfg, user, "report.test", name, {"profile": pid, "recipients": s["recipients"]})
+                        (pid, "test", datetime.now().strftime("%Y-%m-%d"), "queued", json.dumps(to), user, _now())).lastrowid
+        marks.audit(con, cfg, user, "report.test", name, {"profile": pid, "recipients": to})
     return i
 
 
@@ -213,8 +268,8 @@ def last(con, pid: int) -> dict | None:
 # ---- what is in the e-mail -------------------------------------------------------------------------------------
 def subject(d: dict, test: bool = False) -> str:
     n = d["nums"]
-    return (("Test: " if test else "") + f"n8watch weekly report: {d['name']}, {n['open']} open"
-            + (", no new scan" if d["old"] else "" if n["new"] is None else f", {n['new']} new"))
+    return (("Test: " if test else "") + f"n8watch {d['kind']}: {d['name']}, {n['open']} open"
+            + (", no new scan" if d["noscan"] else "" if n["new"] is None else f", {n['new']} new"))
 
 
 def compose(d: dict, conf: dict, to: list[str], html: str, link: str, attach: bool, test: bool, env) -> "object":
@@ -314,14 +369,14 @@ def check(cfg: dict, to: list[str], other: str = "", root=None) -> list[tuple[st
 
 
 # ---- worker ----------------------------------------------------------------------------------------------------
-def due_at(s: dict, now: datetime) -> datetime | None:
+def due_at(s: dict, now: datetime, prev: str | None = None) -> datetime | None:
     """Today's sending time if it has passed. Later than that is fine on the same day (worker was busy), never on another one."""
-    if not s["active"] or now.weekday() != s["day"]:
+    if not s["active"] or not on_day(s, now.date(), prev):
         return None
     h, m = map(int, s["time"].split(":"))
     at = now.replace(hour=h, minute=m, second=0, microsecond=0)
     if at > now or datetime.fromisoformat(s["updated_at"]).astimezone().replace(tzinfo=None) > at:
-        return None                                              # settings saved after today's time: next week
+        return None                                              # settings saved after today's time: next time
     return at
 
 
@@ -343,7 +398,7 @@ def tick(con, cfg: dict, build, now: datetime | None = None, log=print, root=Non
     for r in con.execute("SELECT profile_id FROM reports WHERE active=1").fetchall():
         pid = r["profile_id"]
         s = settings(con, pid)
-        if not due_at(s, now) or (pid and not checksel.profile(con, pid)) or \
+        if not due_at(s, now, last_day(con, pid, day)) or (pid and not checksel.profile(con, pid)) or \
                 con.execute("SELECT 1 FROM report_log WHERE kind='weekly' AND profile_id=? AND day=?", (pid, day)).fetchone():
             continue
         if pid and now.hour < WAIT_UNTIL and con.execute(
@@ -402,7 +457,7 @@ def tick(con, cfg: dict, build, now: datetime | None = None, log=print, root=Non
             if state != "queued":
                 marks.audit(con, cfg, "worker", f"report.{state}", name, {"profile": pid, "test": test, "recipients": json.loads(j["recipients"]),
                                                                           "attach": bool(s["attach"]), "file": file, "error": err})
-        log(f"[{'+' if state == 'sent' else '!'}] weekly report {name}{' (test)' if test else ''}: "
+        log(f"[{'+' if state == 'sent' else '!'}] report {name}{' (test)' if test else ''}: "
             + (f"sent to {len(json.loads(j['recipients']))} recipient(s)" if state == "sent" else f"{'next attempt later' if state == 'queued' else 'not sent'} – {err}"))
         sent += state == "sent"
     return sent

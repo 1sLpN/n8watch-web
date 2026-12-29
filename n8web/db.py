@@ -173,6 +173,10 @@ MIGRATIONS = [
     CREATE TABLE seen_signins (session TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE INDEX audit_user ON audit(user, ts);
     """,
+    # 10 – reports by e-mail in other cycles than weekly (report_log.kind stays 'weekly' for every scheduled report)
+    """
+    ALTER TABLE reports ADD COLUMN cycle TEXT NOT NULL DEFAULT 'weekly';   -- see reports.CYCLES
+    """,
 ]
 
 

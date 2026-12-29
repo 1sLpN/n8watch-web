@@ -105,7 +105,7 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 <p align="center"><img src="docs/screenshots/trend.png" alt="Runs and trend: key figures and exposure score per run" width="100%"></p>
 
 <details>
-<summary><b>More screenshots</b> – host tiles, findings, finding page, scans, active checks, scan profiles, own view, weekly report, audit log</summary>
+<summary><b>More screenshots</b> – host tiles, findings, finding page, scans, active checks, scan profiles, own view, report by e-mail, audit log</summary>
 
 **Own view** – a part of the current state; the score stays the one of the whole network
 
@@ -135,9 +135,9 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 
 <p align="center"><img src="docs/screenshots/profiles.png" alt="Scan profiles: checks, targets, steps and schedule of a profile" width="100%"></p>
 
-**Weekly report** – preview of the e-mail and of the full report
+**Report by e-mail** – preview of the e-mail and of the full report
 
-<p align="center"><img src="docs/screenshots/report.png" alt="Weekly report: e-mail with key numbers and the full report" width="100%"></p>
+<p align="center"><img src="docs/screenshots/report.png" alt="Report by e-mail: e-mail with key numbers and the full report" width="100%"></p>
 
 **Audit** – every mark, scan and sign-in, optionally forwarded to the SIEM
 
@@ -201,10 +201,11 @@ Everyone can save private views; views for everyone need the analyst role. One v
 - With a network filter, a finding that is open only in other networks shows as **Open elsewhere**, not as "No finding".
 - Reports, archive and command line are not affected. Scans are not either: what runs is decided by the active checks.
 
-### Weekly report by e-mail
+### Report by e-mail
 
-Every scan profile and the full scan can have a weekly report (*Scans → Scan profiles*, operator role): day, time,
-recipients, content, preview and a test e-mail. It covers only the checks and targets of the profile and shows the state
+Every scan profile and the full scan can have a regular report (*Scans → Scan profiles*, operator role): every day, Mon to
+Fri, weekly, every 2 weeks or monthly (first chosen weekday), with time, recipients, content and preview. A test e-mail can go
+to a single address, so you see it before the team does. It covers only the checks and targets of the profile and shows the state
 after its last finished scan; if none ran for 7 days, the report says so on top.
 
 - The e-mail holds numbers and a link, **no host names**. The full report as an attachment is a switch per profile.
@@ -212,6 +213,8 @@ after its last finished scan; if none ran for 7 days, the report says so on top.
   a checked certificate and only to `allowed_domains`, which an administrator sets
   on the scanner; the console cannot change them. Without this setup nothing is sent
   (see [docs/INSTALL.md](docs/INSTALL.md#mail-setup)).
+- New and fixed findings are counted since the last report that was sent, so nothing between two reports is lost. If no scan
+  has finished since then, the report says "not known" instead of 0.
 - A running scan of the profile is waited for until 22:00. After an error there are three more attempts; a report whose day has
   passed is not sent later. Every sending is in the audit log, every report in the archive.
 
@@ -353,7 +356,7 @@ Everything comes from the distribution, so `apt upgrade` keeps it current. Step 
 |---|---|
 | viewer | read everything, own private views |
 | analyst | + marks (reviewed, accepted risk), views for everyone |
-| operator | + on-demand scans, active checks and scan profiles, weekly reports, retiring devices |
+| operator | + on-demand scans, active checks and scan profiles, reports by e-mail, retiring devices |
 
 **Entra ID.** App registration with redirect URIs `https://<host>/oauth2/callback` and `https://<host>/`, app roles
 `n8watch.viewer|analyst|operator`, delegated `openid email profile`, *assignment required*. `install-sso.sh` asks once
@@ -395,7 +398,7 @@ n8web/hosts.py                  host view of the current state (findings per dev
 n8web/marks.py                  marks (reviewed / accepted), effect on the score, audit log, SIEM forwarding
 n8web/checksel.py               active checks, templates, suggestions, scan profiles and their schedule
 n8web/views.py                 own views of the current state: selection, private or shared, start view
-n8web/reports.py               weekly reports: mail settings, schedule, sending (worker only)
+n8web/reports.py               reports by e-mail: mail settings, schedule, sending (worker only)
 n8web/jobs.py                   scan jobs: validation, queue, worker (systemd scope per job, import, archive)
 n8web/retired.py                removed devices: leave the current state, back when a scan finds them again
 n8web/auth.py                   who is acting: no sign-in (tunnel), or Entra ID token check + roles

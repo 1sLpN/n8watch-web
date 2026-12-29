@@ -195,6 +195,17 @@
     pf.addEventListener("change", update);
     update();
   })();
+  // ---- report by e-mail: which day ---------------------------------------------------------------------
+  var rf = document.querySelector("form[data-report]");
+  if (rf) (function () {
+    function update() {
+      var i = rf.querySelector("input[name=cycle]:checked"), c = i ? i.value : "";
+      rf.querySelector("[data-day]").hidden = c === "daily" || c === "weekdays";
+      rf.querySelector("[data-dayname]").textContent = c === "monthly" ? "On the first" : "Day";
+    }
+    rf.addEventListener("change", update);
+    update();
+  })();
   document.querySelectorAll("form[data-confirm]").forEach(function (f) {
     f.addEventListener("submit", function (e) { if (!window.confirm(f.dataset.confirm)) e.preventDefault(); });
   });
