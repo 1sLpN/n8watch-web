@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.1] – 2026-12-30
+
+### Fixed
+
+- NWATCH-002 no longer lists hosts as affected because NetExec printed `SMBv1:None`. NetExec 1.5 prints this instead of `False`
+  when its SMBv1 connection failed. The answer of nmap (`smb-protocols`) from the same scan now decides, for hosts without one
+  nmap asks again, only negotiating and without a logon.
+- NWATCH-001 could miss hosts that do not require SMB signing: NetExec 1.5 can print `signing:True` for every host with SMB 3.1.1,
+  depending on the version of Impacket. Here nmap (`smb2-security-mode`) decides as well. More hosts can show up after the
+  update; they were open before, too.
+- The answers of nmap about SMB signing and SMB versions were not found in its output, so both checks had no result without NetExec.
+- Entries without a usable answer, in every check, are called *not verified* instead of *affected* on the page of a finding, in the
+  side panel and in the large window, with a note that this is neither a hit nor an all-clear. When a later scan reaches the
+  device, an older missing result does not count as its last known state.
+
 ## [1.2.0] – 2026-12-30
 
 ### Added
@@ -241,7 +256,8 @@ Three more checks in the group attack surface – 54 checks in total, 15 of them
 - Documentation: the MSSQL EPA check logs on to every SQL instance in the scan scope, not only to the allowlist
   (`mssql_epa.only_allowlist: true` restricts it).
 
-[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/1sLpN/n8watch-web/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/1sLpN/n8watch-web/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/1sLpN/n8watch-web/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/1sLpN/n8watch-web/releases/tag/v1.0.0

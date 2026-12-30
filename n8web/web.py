@@ -1356,7 +1356,7 @@ def create_app(cfg: dict) -> FastAPI:
                 w = ""
             dv = devs.get(dk) or {}
             aff.append({"entry": e, "device": dk, "os": dv.get("os") or "", "why": w, "new": dv.get("first_run") == k[0],
-                        "carried": (fid, e) in m["ckey"], "ip": (ips or [""])[0],
+                        "carried": (fid, e) in m["ckey"], "ip": (ips or [""])[0], "unv": report.checks.unverified(e),
                         "mark": find(fid, dk)})
         shas = {r["id"]: r["sha256"] for r in q("SELECT id, sha256 FROM runs")}
         for a in aff:                                     # from the run that found the entry, also an earlier one
@@ -1400,7 +1400,9 @@ def create_app(cfg: dict) -> FastAPI:
         tgts = (cur.get("dcs") or []) if from_dc else sorted({x["entry"].split()[0].split(":")[0] for x in aff
                                                                   if not x["device"].startswith("x:") and not (x["mark"] and x["mark"]["kind"] == "reviewed")})
         rurl = "" if feff.get("off") else recheck_url(tgts, [fid], f"Re-check {fid}")
-        return dict(shared=shared, run=base_r, recheck=rurl, recheck_dom=from_dc, checked=p.get("checked", True), window_net=bool(nets),
+        n_unv = sum(a["unv"] for a in aff)
+        return dict(n_unv=n_unv, aff_label=f"Not verified ({n_unv})" if n_unv and n_unv == len(aff) else f"Affected ({len(aff) - n_unv})" +
+                    (f", not verified ({n_unv})" if n_unv else ""), shared=shared, run=base_r, recheck=rurl, recheck_dom=from_dc, checked=p.get("checked", True), window_net=bool(nets),
                       base_status=next((x["status"] for x in cs["carried_data"].get("findings", []) if x["id"] == fid), None),
                       ips=list(dict.fromkeys(a["ip"] for a in aff if a["ip"])),
                       f={"fid": fid, "status": S.shown(feff), "off": feff.get("off"), "was": feff.get("was"), "n_affected": len(feff.get("affected") or []),

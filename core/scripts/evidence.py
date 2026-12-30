@@ -239,6 +239,19 @@ class Evidence:
         udp = (d.get("udp_hosts") or {}).get(ip) or {}
         if e.startswith("SYSVOL: "):
             return self._sysvol(n, e)
+        if n in ("001", "002") and ip:
+            fid = f"NWATCH-{n}"
+            script = checks.SMB_CHECKS[fid][1]
+            hit, by = checks.smb_state(d, ip, fid)
+            if by == "nmap":
+                asked = ip in (d.get("smb_asked") or [])
+                ev = self._nmap(host, "445/tcp", script, None, _NSE[n][1], "nmap_smb" if asked else "nmap_tcp",
+                                hostscript=script in (host.get("hostscripts") or {}))
+                return ev and {**ev, "again": self._nmap_cmd(ip, "445/tcp", script)}
+            if hit is None and (b := ((nxc.get("smb") or {}).get(ip) or {}).get("raw")):
+                return self._ev("NetExec", [b], r"\(SMBv1:None\)" if n == "002" else r"\(signing:[^)]*\) \(SMBv1:None\)", call="nxc_smb_banner",
+                                again=self._nmap_cmd(ip, "445/tcp", script),
+                                note="This is no proof in either direction. The command asks the device directly.")
         if n in ("001", "002") or n == "038" and ip and not port:
             b = ((nxc.get("smb") or {}).get(ip) or {}).get("raw")
             if b:

@@ -10,6 +10,9 @@
 
 {% macro first_column(fid, aff) %}{{ 'File' if fid in ('NWATCH-055', 'NWATCH-056') else ('Name in AD' if aff[0].entry.startswith('AD: ') else 'Device') }}{% endmacro %}
 
+{# entries "(not verified)" stand for a missing result, they must not look like a hit #}
+{% macro unverified_note(n, total) %}{% if n %}<div class="note">{% if n == total %}<b class="ink">No device is shown to be affected.</b> For {{ 'this entry' if n == 1 else 'these ' ~ n ~ ' entries' }}{% else %}For {{ n }} of the {{ total }} entries{% endif %} the scan got no usable answer. They are listed because a missing answer is no all-clear either.</div>{% endif %}{% endmacro %}
+
 {# name of an entry: device with its page, account or file #}
 {% macro entry_name(a) %}{% if a.device.startswith('x:') %}{% if a.host %}<a href="/devices/{{ a.host|key }}">{{ a.name }}</a>{% elif a.name %}<span style="word-break:break-word">{{ a.name }}</span>{% else %}<span class="muted">–</span>{% endif %}{% else %}<a href="/devices/{{ a.device|key }}">{{ a.device|devlabel }}</a>{% if a.new %} <span class="pill new">new</span>{% endif %}{% if a.carried %} <span class="pill" style="border-color:#566479;color:#a9b6c9" title="not reached by the latest full run – last known state, still counted">◌ not seen</span>{% endif %}<div class="why">{{ a.os or '' }}</div>{% endif %}{% endmacro %}
 

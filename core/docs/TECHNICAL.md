@@ -178,6 +178,7 @@ nmap -sU -n -Pn -T3 --max-rate 300 -p 53,111,123,137,161,623,1434,1900 --script 
 | # | Call | Logon |
 |---|---|---|
 | 1 | `nxc smb <hosts>` – banner (OS, build, signing, SMBv1) | none |
+| 1b | `nmap -sS -n -Pn -p 445 --script smb2-security-mode,smb-protocols` – only hosts whose banner and port scan leave SMBv1 or signing open. **Raw:** `nmap_smb.xml` | none |
 | 2 | `nxc smb <host> -u '' -p '' --shares --no-write-check`, same as guest, plus `--users` – one call per host | null/guest |
 | 3 | `nxc ldap <DCs>` – LDAP banner (signing, channel binding) | none |
 | 4 | `nxc smb <DC> -u <user> -p <pw> -d <domain>` – NTLM logon. Also the credential gate at the start of the run: if it is rejected (wrong password, locked/disabled/expired account, no answer), no further logon follows in the whole run | audit account |
@@ -275,7 +276,7 @@ Unless stated otherwise: **no data → NOT_CHECKED**, **condition not met → RE
 
 | ID | Source | OPEN when | Verify manually |
 |---|---|---|---|
-| 001 SMB signing | nxc smb banner; fallback nmap `smb2-security-mode` | `signing:False` (fallback: output contains "not required") | `nxc smb <ip>` |
+| 001 SMB signing | nxc smb banner and nmap `smb2-security-mode` | `signing:False` or nmap "not required"; `signing:True` next to `SMBv1:None` (NetExec 1.5) counts only if nmap confirms it | `nxc smb <ip>` |
 | 005 NBT-NS | listen, UDP 137 | at least one sender in the own /24. **REVIEW** if nothing seen (indication, not proof). **MANUAL** if listen did not run or the scanner is not in a scope segment | `sudo responder -I eth0 -A` |
 | 006 LLMNR | listen, UDP 5355 | as 005 | as 005 |
 | 007 mDNS | listen, UDP 5353 | as 005 | as 005 |
@@ -318,7 +319,7 @@ Unless stated otherwise: **no data → NOT_CHECKED**, **condition not met → RE
 
 | ID | Source | OPEN when | Verify manually |
 |---|---|---|---|
-| 002 SMBv1 | nxc smb banner; fallback nmap `smb-protocols` | `SMBv1:True` (fallback: NT LM 0.12 offered) | `nmap -p445 --script smb-protocols <ip>` |
+| 002 SMBv1 | nxc smb banner and nmap `smb-protocols` | `SMBv1:True` or nmap lists NT LM 0.12; `SMBv1:None` is no result, nmap decides | `nmap -p445 --script smb-protocols <ip>` |
 | 003 RDP without NLA | nmap `rdp-enum-encryption` | `Native RDP` or `SSL` → `SUCCESS` | same script |
 | 015 Telnet | nmap | 23/tcp open | `nc -v <ip> 23` |
 | 016 SNMP communities | onesixtyone | host answers to a community from the list | `snmpwalk -v2c -c public <ip> system` |

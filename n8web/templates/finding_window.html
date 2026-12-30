@@ -1,24 +1,25 @@
 {# Content of the large window (static/window.js): the tabs Overview and Affected. Title, tabs, Fix and History come from the
    side panel, which is already on the page. #}
 {% from "macros.html" import evidence with context %}
-{% from "finding_parts.html" import offnote, rechecks, entry_mark with context %}
-{% macro row(a, i, go) %}<button type="button" data-{{ go }}="{{ i }}"{{ ' class="dim" title="' ~ a.seen ~ '"' if a.carried and a.seen }}><span class="n">{{ a.label }}</span>{% if a.new %}<span class="tagn">new</span>{% endif %}{% if a.mark %}<span class="tagm" title="{{ a.mark.kind }}">{{ '✓' if a.mark.kind == 'reviewed' else '⚑' }}</span>{% endif %}{% if a.carried %}<span class="tagm" aria-label="not seen">◌</span>{% endif %}<span class="a">{{ a.addr }}</span></button>{% endmacro %}
-<div id="winparts" data-n="{{ aff|length }}">
-<div data-actions>{% if recheck and ident.can('operate') %}<a class="wb" href="{{ recheck }}">↻ Re-check {{ 'via the domain controllers' if recheck_dom else 'affected hosts' }}</a>{% endif %}{% if ident.can('mark') and not f.off %}<a class="wb" href="/findings/{{ fid }}#mark">⚑ Mark</a>{% endif %}<a class="wb" href="/findings/{{ fid }}">Full page</a></div>
+{% from "finding_parts.html" import offnote, rechecks, unverified_note, entry_mark with context %}
+{% macro row(a, i, go) %}<button type="button" data-{{ go }}="{{ i }}"{{ ' class="dim" title="' ~ a.seen ~ '"' if a.carried and a.seen }}><span class="n">{{ a.label }}</span>{% if a.new %}<span class="tagn">new</span>{% endif %}{% if a.unv and n_unv < aff|length %}<span class="tagm" title="not verified: no usable answer">?</span>{% endif %}{% if a.mark %}<span class="tagm" title="{{ a.mark.kind }}">{{ '✓' if a.mark.kind == 'reviewed' else '⚑' }}</span>{% endif %}{% if a.carried %}<span class="tagm" aria-label="not seen">◌</span>{% endif %}<span class="a">{{ a.addr }}</span></button>{% endmacro %}
+<div id="winparts" data-n="{{ aff|length }}" data-label="{{ aff_label }}">
+<div data-actions>{% if recheck and ident.can('operate') %}<a class="wb" href="{{ recheck }}">↻ Re-check {{ 'via the domain controllers' if recheck_dom else 'these hosts' if n_unv else 'affected hosts' }}</a>{% endif %}{% if ident.can('mark') and not f.off %}<a class="wb" href="/findings/{{ fid }}#mark">⚑ Mark</a>{% endif %}<a class="wb" href="/findings/{{ fid }}">Full page</a></div>
 
 <section data-pane="f">
 <div class="ov">
-  <p class="lead">{{ info.description or title }}</p>
+  {% set nohit = n_unv and n_unv == aff|length %}{% if nohit %}{{ unverified_note(n_unv, aff|length) }}<p class="muted">What the check looks for: {{ info.description or title }}</p>{% else %}<p class="lead">{{ info.description or title }}</p>{% endif %}
   {{ offnote(f) }}
+  {% if not nohit %}{{ unverified_note(n_unv, aff|length) }}{% endif %}
   <div class="ov-2">
     <div><h3>Risk</h3><p>{{ info.risk or '–' }}</p></div>
     <div><h3>Fix</h3><p>{{ info.fix or '–' }}</p>{% if mit %}<button type="button" class="w-link" data-go="m">Steps and check →</button>{% endif %}</div>
   </div>
   {% set top = trend|map(attribute='n_affected')|map('int')|max if trend else 0 %}
   {% if trend|length > 1 and top %}
-  <div><h3>Affected over time</h3>
+  <div><h3>Entries over time</h3>
   <div class="bars" role="img" aria-label="{% for t in trend %}{{ t.started|short }}: {{ t.n_affected or 0 }}{{ ', ' if not loop.last }}{% endfor %}">
-  {% for t in trend %}{% set ran = t.status in ('OPEN', 'REVIEW', 'RESOLVED', 'INFO') %}<div title="{{ t.started|dt }}: {{ (t.n_affected or 0) ~ ' affected' if ran else 'not checked' }}"><b>{{ t.n_affected or 0 if ran else '–' }}</b><i style="height:{{ (76 * (t.n_affected or 0) / top)|round(1) }}px"></i><span>{{ t.started|short }}</span></div>{% endfor %}
+  {% for t in trend %}{% set ran = t.status in ('OPEN', 'REVIEW', 'RESOLVED', 'INFO') %}<div title="{{ t.started|dt }}: {{ (t.n_affected or 0) ~ ' entries' if ran else 'not checked' }}"><b>{{ t.n_affected or 0 if ran else '–' }}</b><i style="height:{{ (76 * (t.n_affected or 0) / top)|round(1) }}px"></i><span>{{ t.started|short }}</span></div>{% endfor %}
   </div></div>{% endif %}
   <dl class="facts">
     {% if not f.off %}<div><dt>Rating</dt><dd>{% if checked %}{{ f.points }} points{% if f.calc %} <span class="muted">({{ f.calc }})</span>{% endif %}{% if window_net %} <span class="muted">for the whole network</span>{% endif %}{% else %}not checked, does not count{% endif %}</dd></div>{% endif %}
@@ -28,7 +29,7 @@
   </dl>
 </div>
 <aside class="ov-r">
-  {% if aff %}<div class="ov-h"><h3>{{ aff|length }} affected</h3>{% if aff|length > 1 %}<button type="button" class="w-link" data-go="g">Show all →</button>{% endif %}</div>
+  {% if aff %}<div class="ov-h"><h3>{% if n_unv < aff|length %}{{ aff|length - n_unv }} affected{% endif %}{% if n_unv %}{{ ', ' if n_unv < aff|length }}{{ n_unv }} not verified{% endif %}</h3>{% if aff|length > 1 %}<button type="button" class="w-link" data-go="g">Show all →</button>{% endif %}</div>
   <div class="el-l">{% for a in aff[:40] %}{{ row(a, loop.index0, 'show') }}{% endfor %}{% if aff|length > 40 %}<button type="button" data-go="g" class="rest">{{ aff|length - 40 }} more …</button>{% endif %}</div>
   {% else %}<div class="ov-h"><h3>None affected</h3></div><p class="muted none">{{ 'No affected entries in the current state.' if f.status else 'Not part of this run.' }}</p>{% endif %}
 </aside>

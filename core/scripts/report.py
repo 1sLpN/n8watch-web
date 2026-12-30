@@ -96,6 +96,12 @@ def _snip(s, n=260):
     return s if len(s) <= n else s[:n] + " …"
 
 
+def count(entries: list) -> str:
+    """"12 entries", or how many of them only stand for a missing result."""
+    u = sum(map(checks.unverified, entries))
+    return (f"{len(entries) - u} affected, " if 0 < u < len(entries) else "") + f"{u} not verified" if u else f"{len(entries)} entries"
+
+
 def _why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
     """why() for the report: the explanation is optional – unexpected data of one device never stops the report."""
     try:
@@ -125,10 +131,15 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
             (f" ({pi.get('product')})" if pi.get("product") else "")
 
     if fid in ("NWATCH-001", "NWATCH-002"):
-        if smb:
+        hit, by = checks.smb_state(cur, ip or "", fid)
+        if hit is None:
+            seen = "SMBv1:" + str(smb.get("smbv1")) if fid == "NWATCH-002" else f"signing:{smb.get('signing')}, SMBv1:{smb.get('smbv1')}"
+            return (f"NetExec reported {seen}, which does not settle it, and there is no answer from nmap" if smb else
+                    "neither NetExec nor nmap got a usable answer")
+        if smb and by == "nxc":
             return (f"SMB banner: signing:{smb.get('signing')}, SMBv1:{smb.get('smbv1')}"
                     + (f" – {smb.get('os')}" if smb.get("os") else ""))
-        o = script("445/tcp", "smb2-security-mode" if fid == "NWATCH-001" else "smb-protocols")
+        o = checks.smb_script(h, checks.SMB_CHECKS[fid][1])
         return "nmap: " + _snip(o) if o else ""
     if fid == "NWATCH-003":
         o = script("3389/tcp", "rdp-enum-encryption")
@@ -762,8 +773,8 @@ JS = r"""
      if(st.status==='done' && open.length) warn=`<div class="fv risk">Marked as done, but the scan still finds ${open.length} open finding${open.length>1?'s':''} – check the implementation.</div>`;
      if(accState(st)==='expired') warn+=`<div class="fv risk">Risk acceptance expired on ${dfmt(st.due)} – reassess.</div>`;
      if(st.status==='in_progress' && st.due && st.due < P.today) warn+=`<div class="fv risk">Target date ${dfmt(st.due)} passed.</div>`;
-     const prog = nPrev===null ? `${nNow} affected entries` :
-       `${nNow} affected entries · ${P.pl}: ${nPrev}` + (nNow<nPrev?` · <span style="color:var(--accent)">−${nPrev-nNow}</span>`:nNow>nPrev?` · <span style="color:var(--crit)">+${nNow-nPrev}</span>`:'');
+     const prog = nPrev===null ? `${nNow} entries` :
+       `${nNow} entries · ${P.pl}: ${nPrev}` + (nNow<nPrev?` · <span style="color:var(--accent)">−${nPrev-nNow}</span>`:nNow>nPrev?` · <span style="color:var(--crit)">+${nNow-nPrev}</span>`:'');
      return {m, warn, prog,
        tags:`<span class="mid">${esc(mid)}</span><span class="b" style="--sev:var(${stc})">${esc(stt)}</span>${m.effort?`<span class="b" style="--sev:var(--muted-2)">${esc(EFF[m.effort]||m.effort)}</span>`:''}`,
        fixLabel:`Fixes (${fs.length}) – ${open.length} open${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length?` · ${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length} not checked automatically`:''}`,
@@ -786,6 +797,9 @@ JS = r"""
        ${x.check?`<div><div class="fl">Verify</div>${x.check}</div>`:''}
      </div>`; }).join('');
  }
+ // "(not verified)": nothing shows that this device is affected, and nothing shows that it is not
+ const cnt=d=>{const u=d.filter(x=>x.u).length; return u?(u<d.length?`${d.length-u} affected, `:'')+`${u} not verified`:`${d.length} entries`;};
+ const NOANS='Not verified: the scan got no usable answer. Nothing shows that the device is affected, and this is no all-clear either.';
  // Panel
  function cmpBox(l,s){const [t,v]=sv(s); return `<div style="--sev:var(${v})"><div class="l">${l}</div><div class="v">${s?t:'–'}</div></div>`;}
  function render(){
@@ -808,7 +822,8 @@ JS = r"""
      if(i.description) h+=`<div><div class="fl">What it is</div><div class="fv">${esc(i.description)}</div></div>`;
      if(i.risk) h+=`<div><div class="fl">Risk</div><div class="fv risk">${esc(i.risk)}</div></div>`;
      if(i.fix) h+=`<div><div class="fl">Fix</div><div class="fv fix">${esc(i.fix)}</div></div>`;
-     h+=`<div><div class="fl">Affected</div><div class="fv">${f.d.length?`${f.d.length} entries${f.d.filter(x=>x.n).length?` · <span style="color:var(--crit)">${f.d.filter(x=>x.n).length} new</span>`:''}${f.g.length?` · <span style="color:var(--accent)">${f.g.length} no longer affected</span>`:''} – details in the "Devices" tab`:'none'}</div></div>`;
+     h+=`<div><div class="fl">Affected</div><div class="fv">${f.d.length?`${cnt(f.d)}${f.d.filter(x=>x.n).length?` · <span style="color:var(--crit)">${f.d.filter(x=>x.n).length} new</span>`:''}${f.g.length?` · <span style="color:var(--accent)">${f.g.length} no longer affected</span>`:''} – details in the "Devices" tab`:'none'}</div></div>`;
+     if(f.d.some(x=>x.u)) h+=`<div class="fv">${NOANS}</div>`;
      if(f.m) h+=`<div><div class="fl">How it was checked</div><div class="fv" style="color:var(--muted)">${esc(f.m)}</div></div>`;
      if(f.no) h+=`<div><div class="fl">Note</div><div class="fv" style="color:var(--muted)">${esc(f.no)}</div></div>`;
    } else if(tab==='v'){
@@ -827,7 +842,7 @@ JS = r"""
        return `<div class="dev ${x.n?'new':''}" style="--sev:var(${sc})" data-e="${esc(x.e)}" data-q="${esc((x.e+' '+(hh.name||'')+' '+(hh.os||'')+' '+x.w).toLowerCase())}">
          <div class="dt">${x.ip?`<span class="ip">${esc(x.ip)}${port?':'+port:''}</span>`:''}<span class="nm">${esc(hh.name||(!x.ip?x.e:''))}</span>${x.n?'<span class="nb">new</span>':''}</div>
          ${hh.os?`<div class="os">${esc(hh.os)}</div>`:''}
-         <div class="w"><b>Why affected</b>${esc(x.w||f.m||'see method')}</div>
+         <div class="w"><b>${x.u?'Not verified':'Why affected'}</b>${esc(x.w||(x.u?'no usable answer':f.m||'see method'))}</div>
          ${x.ip && x.e!==x.ip?`<div class="ent">Entry: ${esc(x.e)}</div>`:''}
          ${(hh.ports||[]).length?`<div class="pp">${hh.ports.map(p=>`<span class="${port&&p.startsWith(port+'/')?'hl':''}">${esc(p)}</span>`).join('')}</div>`:''}
        </div>`;}).join('')+'</div>';
@@ -1286,7 +1301,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             d.append(f'<span class="down">−{len(r["gone"])}</span>')
         ns = set(r["new"])
         aff = "–" if not f["affected"] else (
-            f'<details><summary>{len(f["affected"])} entries</summary><ul class="aff">'
+            f'<details><summary>{count(f["affected"])}</summary><ul class="aff">'
             + "".join(f'<li class="{"new" if x in ns else ""}">{e(x)}</li>' for x in f["affected"]) + "</ul></details>")
         meth = e(f.get("method", "")) + ("<br>" if f.get("method") and f.get("note") else "") + e(_snip(f.get("note", ""), 220))
         if rc.get(r["id"]):
@@ -1295,7 +1310,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         for x in f["affected"]:
             ips = changes.entry_ips(x)
             ip = ips[0] if ips else None
-            devs.append({"e": x, "ip": ip, "w": _why(r["id"], x, ip, cur), "n": x in ns})
+            devs.append({"e": x, "ip": ip, "w": _why(r["id"], x, ip, cur), "n": x in ns, "u": checks.unverified(x)})
             if ip and ip not in payload["h"]:
                 hh = cur.get("hosts", {}).get(ip, {})
                 payload["h"][ip] = {"name": (idm_cur.get(ip) or ("", ""))[0],

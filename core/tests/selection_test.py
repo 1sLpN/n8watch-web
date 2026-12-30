@@ -27,7 +27,7 @@ def _port(num, name, product=""):
     return (f'<port protocol="tcp" portid="{num}"><state state="open"/><service name="{name}" product="{product}"/></port>')
 
 
-def _scan(tmp: Path, cfg: dict, *argv, creds=True) -> tuple[int, dict | None, dict]:
+def _scan(tmp: Path, cfg: dict, *argv, creds=True, smb="(signing:False) (SMBv1:False)") -> tuple[int, dict | None, dict]:
     """One `run` with recorded tools -> (exit code, result, {name: command line or arguments})."""
     calls: dict = {}
     host = XML.format(n=20, p=_port(445, "microsoft-ds") + _port(22, "ssh", "OpenSSH") + _port(21, "ftp", "x"), more="")
@@ -36,8 +36,11 @@ def _scan(tmp: Path, cfg: dict, *argv, creds=True) -> tuple[int, dict | None, di
         calls[name] = " ".join(map(str, cmd))
         if "-oX" in cmd:
             Path(cmd[cmd.index("-oX") + 1]).write_text(host)
+        if name == "nmap_smb":
+            Path(cmd[cmd.index("-oX") + 1]).write_text(host.replace("</ports>", '</ports><hostscript><script id="smb-protocols" output="&#xa;  dialects: '
+                '&#xa;    3:1:1"/><script id="smb2-security-mode" output="&#xa;  3:1:1: &#xa;    Message signing enabled but not required"/></hostscript>'))
         if name == "nxc_smb_banner":
-            return "SMB 10.70.0.20 445 FS01 [*] Windows Server 2022 Build 20348 (name:FS01) (domain:corp.local) (signing:False) (SMBv1:False)"
+            return "SMB 10.70.0.20 445 FS01 [*] Windows Server 2022 Build 20348 (name:FS01) (domain:corp.local) " + smb
         return ""
 
     def note(name, ret):
@@ -192,6 +195,13 @@ def run_all() -> int:
                 return False
             except SystemExit as ex:
                 return "scan stopped" in str(ex)
+        rc, d, c = _scan(tmp, cfg, "--target", "10.70.0.20", "--checks", "NWATCH-001", "NWATCH-002", smb="(signing:True) (SMBv1:None)")
+        f = {x["id"]: x for x in d["findings"]}
+        ok(rc == 0 and "-p 445 --script smb2-security-mode,smb-protocols" in c["nmap_smb"] and d["smb_asked"] == ["10.70.0.20"]
+           and f["NWATCH-001"]["affected"] == ["10.70.0.20 (FS01)"] and f["NWATCH-002"]["status"] == "RESOLVED",
+           "SMB: hosts whose banner settles nothing are asked by nmap, which finds the missing signing and rules out SMBv1")
+        rc, d, c = _scan(tmp, cfg, "--target", "10.70.0.20", "--checks", "NWATCH-001", "NWATCH-002")
+        ok(rc == 0 and "nmap_smb" not in c and "smb_asked" not in d, "SMB: a clear banner needs no second question")
         good = '{"off": {}, "on": []}'
         ok(refused("{") and refused("[]") and refused('{"off": {"../x": {}}, "on": []}') and refused(good, 0o666)
            and refused(link=True) and not refused(good),

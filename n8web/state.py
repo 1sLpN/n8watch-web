@@ -107,6 +107,7 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
     -> {"data": base + carried entries, "ckey": {(fid, entry): device key}, "carried": {key: {"since", "fids"}},
         "notes": {fid: [text]}}"""
     import changes  # n8watch
+    import checks  # n8watch
     import scoring  # n8watch
     domain = {m["id"] for m in catalog_findings if scoring.meta(m)[2]}
     cur = copy.deepcopy(base)
@@ -144,7 +145,7 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
                     continue
                 label = k.split(":", 1)[1]
                 if k in partial and k not in missing:
-                    if f["id"] not in partial[k]["fids"]:
+                    if f["id"] not in partial[k]["fids"] or checks.unverified(e):    # a missing result is no last known state
                         continue
                     text = f"{e} · not verified in this run"
                     if text in (b.get("affected") or []):

@@ -5,8 +5,8 @@ Order as in the finding catalogue. "Auto" = fully automatic, "Cred" = needs the 
 
 | ID | Finding | Method | Type |
 |---|---|---|---|
-| NWATCH-001 | SMB signing not required | nxc smb banner `signing:False` (fallback nmap smb2-security-mode) | Auto |
-| NWATCH-002 | SMBv1 enabled | nxc smb banner `SMBv1:True` (fallback nmap smb-protocols) | Auto |
+| NWATCH-001 | SMB signing not required | nxc smb banner `signing:False`, nmap smb2-security-mode | Auto |
+| NWATCH-002 | SMBv1 enabled | nxc smb banner `SMBv1:True`, nmap smb-protocols (decides on `SMBv1:None`) | Auto |
 | NWATCH-003 | RDP without NLA | nmap rdp-enum-encryption: native RDP/SSL accepted | Auto |
 | NWATCH-004 | NetBIOS information disclosure | nmap nbstat UDP 137 | Auto |
 | NWATCH-005 | NBT-NS MitM | step `listen`: UDP 137 passive (like Responder -A) – senders of NBT-NS queries/registrations | Auto (segment) |

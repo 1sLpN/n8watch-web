@@ -504,7 +504,7 @@ SOURCE = {
 # AUD-001: what a usable result of each script looks like. Empty output, "ERROR: Script execution failed",
 # timeouts or anything without the expected content is no result – the service counts as not verified.
 NSE_VALID = {
-    "smb2-security-mode": re.compile(r"Message signing (enabled|disabled)", re.I),
+    "smb2-security-mode": re.compile(r"Message signing (is )?(enabled|disabled)", re.I),
     "smb-protocols": re.compile(r"dialects:", re.I),
     "rdp-enum-encryption": re.compile(r"(Security layer|RDP Protocol Version|CredSSP|Native RDP|SSL)", re.I),
     "http-title": re.compile(r"\S"),
@@ -531,6 +531,45 @@ def _script(pi: dict, name: str) -> str | None:
     """The script output only if it is a usable result, else None."""
     out = (pi.get("scripts") or {}).get(name)
     return out if nse_ok(name, out) else None
+
+
+SMB_CHECKS = {"NWATCH-001": ("signing", "smb2-security-mode"), "NWATCH-002": ("smbv1", "smb-protocols")}
+UNVERIFIED = re.compile(r"\(not verified\)(?= · |$)")
+
+
+def unverified(entry: str) -> bool:
+    """The entry stands for a missing result: nothing shows that the device is affected, and nothing shows that it is not."""
+    return bool(UNVERIFIED.search(entry))
+
+
+def smb_script(h: dict, script: str) -> str | None:
+    """Usable output of an SMB script. nmap lists these scripts below the host, not below port 445."""
+    out = (h.get("hostscripts") or {}).get(script)
+    return out if nse_ok(script, out) else _script((h.get("ports") or {}).get("445/tcp") or {}, script)
+
+
+def smb_state(d: dict, ip: str, fid: str) -> tuple[bool | None, str]:
+    """-> (affected, source "nxc" | "nmap") for NWATCH-001/002. None = no usable result, neither affected nor clean.
+    Either tool can show that a host is affected. NetExec 1.5 needs a second opinion for the opposite:
+      SMBv1:None    printed instead of False when its SMBv1 connection failed, for whatever reason
+      signing:True  printed for every SMB 3.1.1 host, also when signing is only offered and not required (depends on impacket)
+    SMBv1:None gives this version away, so signing:True next to it does not count on its own."""
+    field, script = SMB_CHECKS[fid]
+    b = ((d.get("nxc") or {}).get("smb") or {}).get(ip) or {}
+    val = str(b.get(field) or "").lower()
+    out = smb_script((d.get("hosts") or {}).get(ip) or {}, script)
+    if val == ("false" if fid == "NWATCH-001" else "true"):
+        return True, "nxc"
+    if out is not None:
+        return re.search(r"not required|signing is disabled" if fid == "NWATCH-001" else r"NT LM 0\.12|SMBv1", out, re.I) is not None, "nmap"
+    if fid == "NWATCH-001" and val == "true" and str(b.get("smbv1") or "").lower() != "none" or fid == "NWATCH-002" and val == "false":
+        return False, "nxc"
+    return None, ""
+
+
+def smb_unclear(d: dict, fids=tuple(SMB_CHECKS)) -> list[str]:
+    """Hosts that answered NetExec, but without a usable result for one of these checks."""
+    return [ip for ip in (d.get("nxc") or {}).get("smb") or {} if any(smb_state(d, ip, f)[0] is None for f in fids)]
 
 
 def _http_ports(info: dict) -> bool:
@@ -561,19 +600,10 @@ def unit_gaps(fid: str, d: dict) -> dict:
     gaps: dict = {}
     if fid in ("NWATCH-001", "NWATCH-002"):
         smb = (d.get("nxc") or {}).get("smb") or {}
-        field, script = ("signing", "smb2-security-mode") if fid == "NWATCH-001" else ("smbv1", "smb-protocols")
-        for ip, h in (d.get("hosts") or {}).items():
-            if "445/tcp" not in h.get("ports", {}):
-                continue
-            if smb:
-                v = str((smb.get(ip) or {}).get(field) or "").lower()
-                if v not in ("true", "false"):
-                    gaps.setdefault(ip, []).append(f"445 – no SMB {field} information")
-            elif _script(h["ports"]["445/tcp"], script) is None:
-                gaps.setdefault(ip, []).append(f"445 – no valid {script} result")
-        for ip, v in smb.items():                         # banner without the value (host not in the TCP data)
-            if ip not in (d.get("hosts") or {}) and str(v.get(field) or "").lower() not in ("true", "false"):
-                gaps.setdefault(ip, []).append(f"445 – no SMB {field} information")
+        what = "signing" if fid == "NWATCH-001" else "SMBv1"
+        for ip in sorted({ip for ip, h in (d.get("hosts") or {}).items() if "445/tcp" in h.get("ports", {})} | set(smb)):
+            if smb_state(d, ip, fid)[0] is None:
+                gaps.setdefault(ip, []).append(f"445 – no usable answer about {what}")
         return gaps
     for port, ok, why in UNIT_NEEDS.get(fid, []):
         for ip, h in (d.get("hosts") or {}).items():
@@ -658,7 +688,10 @@ def _attach_coverage(F: list, d: dict) -> None:
             continue
         slow = {h for n in TIMEOUT_MAP.get(f["id"], ()) for h in to.get(n, [])}
         gaps = unit_gaps(f["id"], d)
-        chk = sorted(cov[src] - slow - set(gaps), key=lambda x: tuple(int(p) for p in x.split(".")) if x.count(".") == 3 else (999,))
+        got = cov[src]
+        if f["id"] in SMB_CHECKS and not {"nmap_tcp", "nmap_smb"} & {e.split(":")[0] for e in d.get("step_errors") or []}:
+            got = got | {ip for ip in d.get("hosts") or {} if smb_state(d, ip, f["id"])[1] == "nmap"}    # nmap alone is enough
+        chk = sorted(got - slow - set(gaps), key=lambda x: tuple(int(p) for p in x.split(".")) if x.count(".") == 3 else (999,))
         f["checked"] = chk
         if gaps:
             units = sorted(f"{ip}:{u}" for ip, us in gaps.items() for u in us)
@@ -692,16 +725,12 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
         return _f(fid, "NOT_CHECKED", note="step did not run in this run")
 
     # --- SMB Signing ---------------------------------------------------------
-    if smb:
-        aff = [f"{ip} ({v['name']})" for ip, v in smb.items() if (v.get("signing") or "").lower() == "false"]
-        F.append(_f("NWATCH-001", "OPEN" if aff else "RESOLVED", aff, method="nxc smb banner (signing)"))
-        aff = [f"{ip} ({v['name']})" for ip, v in smb.items() if (v.get("smbv1") or "").lower() == "true"]
-        F.append(_f("NWATCH-002", "OPEN" if aff else "RESOLVED", aff, method="nxc smb banner (SMBv1)"))
-    elif full and d.get("tcp_scanned"):
-        aff = _script_hits(d, "445/tcp", "smb2-security-mode", lambda o: "not required" in o)
-        F.append(_f("NWATCH-001", "OPEN" if aff else "RESOLVED", aff, method="nmap smb2-security-mode"))
-        aff = _script_hits(d, "445/tcp", "smb-protocols", lambda o: "NT LM 0.12" in o or "SMBv1" in o)
-        F.append(_f("NWATCH-002", "OPEN" if aff else "RESOLVED", aff, method="nmap smb-protocols"))
+    if smb or full:
+        on445 = {ip for ip, _ in _ports(d, "445/tcp")} | set(smb)
+        for fid, what in (("NWATCH-001", "signing"), ("NWATCH-002", "SMBv1")):
+            aff = [f"{ip} ({smb[ip]['name']})" if (smb.get(ip) or {}).get("name") else ip for ip in on445 if smb_state(d, ip, fid)[0]]
+            F.append(_f(fid, "OPEN" if aff else "RESOLVED", aff,
+                        method=" + ".join([f"nxc smb banner ({what})"] * bool(smb) + [f"nmap {SMB_CHECKS[fid][1]}"])))
     else:
         F += [need_full("NWATCH-001"), need_full("NWATCH-002")]
 

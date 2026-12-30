@@ -7,6 +7,7 @@ description fields goes through import, pages, marks and the report (also the at
 import argparse
 import copy
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,28 @@ def main() -> int:
     check(state.origin(m0, "NWATCH-001", "10.0.0.5 (PC1)")[0] == "r1" and state.origin(m1_, "NWATCH-001", "10.0.0.5 (PC1)")[0] == "r2"
           and "not seen since" in ent and state.origin(state.merge(ca, [], cat1)["data"], "NWATCH-001", ent) == ("r2", "10.0.0.5 (PC1)"),
           "evidence: from the base run, the re-check or the earlier run that found the entry")
+
+    # a missing answer is shown as such, not as a hit; an old placeholder is no last known state
+    d3 = copy.deepcopy(last)
+    def unv(day, entries):
+        d3.update(started=f"2027-01-{day}T01:00:00+01:00", finished=f"2027-01-{day}T02:00:00+01:00")
+        next(f for f in d3["findings"] if f["id"] == "NWATCH-002").update(status="OPEN" if any("not v" not in x for x in entries) else "REVIEW", affected=entries, checked=sorted(set(d3["live"]) - set(re.findall(r"^[\d.]+", "\n".join(entries), re.M))))
+        (runs / f"202701{day}-010000_full").mkdir(exist_ok=True)
+        (runs / "20270102-010000_full" / "result.json").write_text(json.dumps(d3))
+        imp()
+        return cl.get("/findings/NWATCH-002").text, cl.get("/findings/NWATCH-002/window").text, cl.get("/").text
+    for h in ("10.30.0.101", "10.30.0.102"):
+        d3["nxc"]["smb"][h]["smbv1"] = "None"
+    gap = [f"{h}:445 – no usable answer about SMBv1 (not verified)" for h in ("10.30.0.101", "10.30.0.102")]
+    pg, wi, st_ = unv("02", gap)
+    pg2, wi2, _st2 = unv("03", ["10.30.0.103 (PC-0103)", *gap])
+    old_ = {"findings": [{"id": "NWATCH-001", "status": "REVIEW", "affected": ["10.0.0.5:445 – x (not verified)"]}], "live": ["10.0.0.5"], "hosts": {}, "nxc": {}}
+    now_ = {"findings": [{"id": "NWATCH-001", "status": "RESOLVED", "affected": [], "checked": []}], "live": ["10.0.0.5"], "hosts": {}, "nxc": {}}
+    ca = state.carry(now_, {}, {"s": old_}, cat1, {"ip:10.0.0.5": {"state": "s", "fids": {"NWATCH-001"}}})["data"]["findings"][0]
+    check("No device is shown to be affected" in pg and "Not verified (" in pg and "Affected (" not in pg and "No device is shown to be affected" in wi and '<p class="lead">' not in wi and "Re-check these hosts" in wi
+          and 'data-label="Not verified (' in wi and "SMBv1:None, which does not settle it" in wi and '"u": true' in st_
+          and "Affected (1), not verified (" in pg2 and "No device is shown" not in pg2 and "1 affected, " in wi2 and not ca["affected"],
+          "entries without a usable answer: page, window and panel say not verified instead of affected")
 
     # nothing of the passwords in anything the console stores or sends
     con.execute("PRAGMA wal_checkpoint(TRUNCATE)")

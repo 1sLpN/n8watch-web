@@ -98,7 +98,7 @@
     var n = { g: x ? +x.dataset.n : f.d.length, m: f.mi.length > 1 ? f.mi.length : 0 };
     var inTabs = tabs.contains(document.activeElement);
     tabs.innerHTML = TABS.map(function (t) {
-      return '<button type="button" class="dtab' + (t[0] === tab ? " on" : "") + '" role="tab" aria-selected="' + (t[0] === tab) + '" data-t="' + t[0] + '">' + t[1] + (n[t[0]] ? " (" + n[t[0]] + ")" : "") + "</button>";
+      return '<button type="button" class="dtab' + (t[0] === tab ? " on" : "") + '" role="tab" aria-selected="' + (t[0] === tab) + '" data-t="' + t[0] + '">' + (t[0] === "g" && x && +x.dataset.n ? esc(x.dataset.label) : t[1] + (n[t[0]] ? " (" + n[t[0]] + ")" : "")) + "</button>";
     }).join("");
     acts.innerHTML = x ? x.querySelector("[data-actions]").innerHTML : "";
     if (inTabs) tabs.querySelector(".on").focus();
@@ -133,7 +133,7 @@
       + (m.before ? '<div class="bf"><h3>Check before</h3><p>' + esc(m.before) + "</p></div>" : "")
       + part("Steps", (m.steps || []).length ? '<ol class="st">' + m.steps.map(function (s) { return "<li><p>" + esc(s) + "</p></li>"; }).join("") + "</ol>" : "")
       + part("Check that it worked", p.check) + "</div>"
-      + '<aside class="ov-r">' + (dev.length ? '<div class="ov-h"><h3>Affected here</h3>' + (+x.dataset.n > 1 ? '<button type="button" class="w-link" data-go="g">Show all ' + x.dataset.n + ' →</button>' : "") + '</div><div class="el-l">' + dev.map(function (b) { return b.outerHTML; }).join("") + "</div>" : "")
+      + '<aside class="ov-r">' + (dev.length ? '<div class="ov-h"><h3>' + (/^Not/.test(x.dataset.label) ? "Not verified here" : "Affected here") + '</h3>' + (+x.dataset.n > 1 ? '<button type="button" class="w-link" data-go="g">Show all ' + x.dataset.n + ' →</button>' : "") + '</div><div class="el-l">' + dev.map(function (b) { return b.outerHTML; }).join("") + "</div>" : "")
       + '<div class="rl">' + part("This fix covers", p.fixes) + part("Progress according to the scan", "<p>" + p.prog + "</p>") + part("Planning", p.plan) + "</div></aside></section>";
   }
   function say(t) { var p = document.createElement("p"); p.className = "muted"; p.style.margin = "0"; p.textContent = t; body.appendChild(p); }

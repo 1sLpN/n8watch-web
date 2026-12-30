@@ -232,7 +232,7 @@ class UI:
         opn = [f for f in findings if f["status"] == "OPEN"]
         for f in opn[:8]:
             t = (titles or {}).get(f["id"], "")
-            self.out(f"    {self.c('31', '●')} {f['id']}  {t}  {self.c('2', str(len(f.get('affected') or [])) + ' affected')}")
+            self.out(f"    {self.c('31', '●')} {f['id']}  {t}  {self.c('2', str(sum(not str(x).endswith('(not verified)') for x in f.get('affected') or [])) + ' affected')}")
         if len(opn) > 8:
             self.out(self.c("2", f"    … and {len(opn) - 8} more"))
         if report:

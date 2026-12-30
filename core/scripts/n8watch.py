@@ -825,6 +825,14 @@ def cmd_run(cfg: dict, args) -> int:
         data["nxc"] = C.nxc_collect(r, cfg, write_list(raw / "smb_hosts.txt", smb_ips),
                                     write_list(raw / "dc_hosts.txt", data["dcs"]),
                                     write_list(raw / "ssh_hosts.txt", ssh_ips), creds)
+        unclear = checks.smb_unclear(data, [f for f in checks.SMB_CHECKS if selection.want(cfg, f[-3:])])
+        if unclear:
+            log(f"   {len(unclear)} host(s) without a usable answer about SMBv1 or signing – nmap asks them")
+            data["smb_asked"] = C.nmap_smb(r, cfg, unclear)
+            for ip, scripts in data["smb_asked"].items():
+                if ip in H:
+                    H[ip]["hostscripts"] = {**H[ip].get("hostscripts", {}), **scripts}
+            data["smb_asked"] = sorted(data["smb_asked"])
         step_done("smb")
     if "snmp" in steps:
         step_head("snmp", "onesixtyone with " + ", ".join(cfg["scan"].get("snmp_communities", [])))

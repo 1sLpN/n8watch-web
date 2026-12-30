@@ -925,6 +925,18 @@ def nmap_tcp(r: Runner, cfg: dict, live: Path, light: bool = False) -> dict:
     return parse_nmap_xml(out)
 
 
+def nmap_smb(r: Runner, cfg: dict, ips: list[str]) -> dict:
+    """SMB signing and dialects for the hosts whose NetExec banner left them open and that have no answer from the port scan.
+    Only negotiates, no logon. -> {ip: {script: output}}"""
+    lst, out = r.raw / "smb_unclear.txt", r.raw / "nmap_smb.xml"
+    write_private(lst, "\n".join(ips) + "\n")
+    sc = cfg["scan"]
+    r.run("nmap_smb", ["nmap", "-sS", "-n", "-Pn", f"-{sc.get('timing', 'T3')}", "--max-rate", str(sc.get("max_rate", 300)),
+                       "--host-timeout", "2m", "-p", "445", "--script", _scripts(cfg, "smb2-security-mode,smb-protocols"),
+                       "-iL", str(lst), "-oX", str(out)], timeout=1800)
+    return {ip: h["hostscripts"] for ip, h in parse_nmap_xml(out).items() if ip in set(ips) and h["hostscripts"]}
+
+
 def web_versions(r: Runner, hosts: dict) -> dict:
     """Versions of Exchange, vCenter and ASP.NET without a logon (webversions.py), after the port scan."""
     import webversions as W

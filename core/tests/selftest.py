@@ -509,6 +509,44 @@ def main():
           f"{e_good['status']}/{e_bad['status']})")
     fails += not okE
 
+    # ---- NWATCH-001/002: banner of NetExec 1.5 (SMBv1:None, signing:True without meaning) and the scripts of nmap ----
+    off_, on_ = "\n  dialects: \n    2:0:2\n    3:1:1", "\n  dialects: \n    NT LM 0.12 (SMBv1) [dangerous, but default]\n    2:0:2"
+    req_, opt_ = "\n  3:1:1: \n    Message signing enabled and required", "\n  3:1:1: \n    Message signing enabled but not required"
+    def _smb2(sign, v1, dial=None, sec=None, where="hostscripts", **kw):
+        scr = {k: v for k, v in (("smb-protocols", dial), ("smb2-security-mode", sec)) if v is not None}
+        port = {"state": "open", "service": "microsoft-ds", "scripts": scr if where == "scripts" else {}}
+        d_ = {"profile": "full", "tcp_scanned": True, "step_errors": [], "live": ["192.0.2.10"], "tcp_done": ["192.0.2.10"],
+              "hosts": {"192.0.2.10": {"ports": {"445/tcp": port}, "hostscripts": scr if where == "hostscripts" else {}}},
+              "nxc": {"smb": {"192.0.2.10": {"name": "SRV1", "signing": sign, "smbv1": v1, "raw": f"(signing:{sign}) (SMBv1:{v1})"}}} if sign else {}}
+        d_.update(kw)
+        r_ = {f["id"]: f for f in checks.evaluate(d_, cfg)}
+        return d_, r_["NWATCH-001"], r_["NWATCH-002"]
+    R_, O_, V_ = "RESOLVED", "OPEN", "REVIEW"
+    bad_smb = []
+    for case_, want1, want2 in ((("True", "None"), V_, V_), (("True", "None", off_, req_), R_, R_), (("True", "None", off_, opt_), O_, R_),
+                               (("True", "None", on_, req_), R_, O_), (("False", "None"), O_, V_), (("True", "False"), R_, R_),
+                               (("True", "False", on_, opt_), O_, O_), (("False", "True"), O_, O_), (("True", "None", "ERROR: x", ""), V_, V_),
+                               ((None, None, off_, opt_), O_, R_), ((None, None, on_, req_, "scripts"), R_, O_), ((None, None), V_, V_)):
+        d_, f1_, f2_ = _smb2(*case_)
+        for f_, w_ in ((f1_, want1), (f2_, want2)):
+            sure = w_ != V_
+            text = report.why(f_["id"], (f_["affected"] or ["-"])[0], "192.0.2.10", d_)
+            if f_["status"] != w_ or f_["checked"] != (["192.0.2.10"] if sure else []) or any(map(checks.unverified, f_["affected"])) == sure \
+                    or (not sure and ("does not settle it" if case_[0] else "usable answer") not in text):
+                bad_smb.append((case_, f_["id"], f_["status"], f_["checked"], text))
+    import evidence as _ev
+    d_, f1_, f2_ = _smb2("True", "None", off_, opt_)
+    e1_ = _ev.Evidence(d_).of("NWATCH-001", f1_["affected"][0])
+    d_, _, f2_ = _smb2("True", "None")
+    e2_ = _ev.Evidence(d_).of("NWATCH-002", f2_["affected"][0])
+    okV = (not bad_smb and checks.smb_unclear(d_) == ["192.0.2.10"] and not checks.smb_unclear(_smb2("True", "None", off_, req_)[0])
+           and ("not required", True) in e1_["rows"][-1] and e1_["src"] == "nmap"
+           and ("(SMBv1:None)", True) in e2_["rows"][0] and "no proof" in e2_["note"] and "smb-protocols" in e2_["again"]
+           and checks.unverified("192.0.2.10:445 – x (not verified) · not seen since 2026-12-01") and not checks.unverified("192.0.2.10 (SRV1) · not verified in this run")
+           and _smb2(None, None, on_, None, step_errors=["nmap_tcp"])[2]["checked"] == [])
+    print(f"[{'ok ' if okV else 'FAIL'}] NWATCH-001/002: SMBv1:None and an unreliable signing:True are neither a hit nor an all-clear, nmap decides {bad_smb or ''}")
+    fails += not okV
+
     # ---- AUD-001 (coverage of the remaining per-host checks), data limits of untrusted answers --------------
     import history as _hist
     def _by(d_, c_=cfg):
