@@ -90,7 +90,9 @@ Recommended order: from the most harmless to the most active. The only listening
 - **Also read (ldap3):** all groups with their RID and parent groups and the accounts with adminCount=1 (NWATCH-050);
   the DCs, the GPO links and the GPOs (NWATCH-051) – then `GptTmpl.inf` of the GPOs that apply to the DCs, read with
   `smbclient //<DC>/SYSVOL -A <authfile> -c 'get …'` (read only, password not in the process list).
-- **Traces:** 4624/4776 at the DC; LDAP queries are only visible if directory service access is audited.
+- **Also read (NWATCH-055 to 063):** account flags, description fields, LAPS expiry dates (never the LAPS password) and the password
+  policy over LDAP; scripts and preference files in SYSVOL over SMB, only in memory. Passwords found are masked at once.
+- **Traces:** 4624/4776 at the DC; many file reads in SYSVOL; LDAP queries are only visible if directory service access is audited.
 - **Check:** the console must show `MAQ=…` and a date for krbtgt. If there is a warning, the
   output format differs from what is expected → look at `raw/nxc_ldap_query_krbtgt.txt`.
 - **Cross-check:** `nxc ldap <dc> -u <user> -p "$PW" --query "(sAMAccountName=krbtgt)" "pwdLastSet"`

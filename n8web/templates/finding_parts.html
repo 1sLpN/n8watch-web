@@ -1,0 +1,18 @@
+{# What the page of a finding (finding.html) and the large window of the current state (finding_window.html) have in common.
+   Import "with context". A change here shows up in both. #}
+{% from "macros.html" import pill, names, evidence with context %}
+
+{% macro about(info) %}{% if info %}<dl class="kv about"><dt>What</dt><dd>{{ info.description }}</dd><dt>Risk</dt><dd class="risk">{{ info.risk }}</dd><dt>Fix</dt><dd class="fix">{{ info.fix }}</dd></dl>{% else %}<p class="muted">No description in the catalogue.</p>{% endif %}{% endmacro %}
+
+{% macro offnote(f) %}{% if f.off %}<div class="note" style="margin-top:8px"><b class="ink">This check is switched off</b>: {{ f.off.reason }}{% if f.off.at %} ({{ f.off.by }}, {{ f.off.at|dt('%d %b %Y') }}){% endif %}. It does not run and does not count.{% if f.was %} Last result{% if f.was.as_of %} of {{ f.was.as_of|dt('%d %b %Y') }}{% endif %}: {{ f.was.status|status|lower }}{% if f.was.n %}, {{ f.was.n }} affected{% endif %}.{% if f.was.status in ('OPEN', 'REVIEW') %} Not counted does not mean fixed.{% endif %}{% endif %} <a href="/checks">Active checks</a></div>{% endif %}{% endmacro %}
+
+{% macro rechecks(rc) %}{% for x in rc %}<div class="mono small rcl">{{ '↻ ' if x.text[0] not in '◌◐✓⚑' }}{{ x.text }}{% set few = x.names|map(attribute=1)|map('length')|sum <= 4 %}{% if x.names and few %} ({% for what, xs in x.names %}{{ what ~ ': ' if what and x.names|length > 1 }}{{ xs|join(', ') }}{{ ' · ' if not loop.last }}{% endfor %}){% elif x.names %} <details class="more"><summary>show names</summary>{% for what, xs in x.names %}<div>{% if what %}<b>{{ what }}:</b> {% endif %}{{ xs|join(', ') }}</div>{% endfor %}</details>{% endif %}</div>{% endfor %}{% endmacro %}
+
+{% macro first_column(fid, aff) %}{{ 'File' if fid in ('NWATCH-055', 'NWATCH-056') else ('Name in AD' if aff[0].entry.startswith('AD: ') else 'Device') }}{% endmacro %}
+
+{# name of an entry: device with its page, account or file #}
+{% macro entry_name(a) %}{% if a.device.startswith('x:') %}{% if a.host %}<a href="/devices/{{ a.host|key }}">{{ a.name }}</a>{% elif a.name %}<span style="word-break:break-word">{{ a.name }}</span>{% else %}<span class="muted">–</span>{% endif %}{% else %}<a href="/devices/{{ a.device|key }}">{{ a.device|devlabel }}</a>{% if a.new %} <span class="pill new">new</span>{% endif %}{% if a.carried %} <span class="pill" style="border-color:#566479;color:#a9b6c9" title="not reached by the latest full run – last known state, still counted">◌ not seen</span>{% endif %}<div class="why">{{ a.os or '' }}</div>{% endif %}{% endmacro %}
+
+{% macro entry_mark(a, entries) %}<span class="mbadge {{ a.mark.kind }}" title="{{ a.mark.reason }}">{{ '✓ reviewed' if a.mark.kind == 'reviewed' else '⚑ accepted · ' ~ a.mark.expires }}</span><div class="why">{{ a.mark.created_by|person }}{{ (' · all entries' if entries else ' · all hosts') if a.mark.device == '*' }}{{ ' · all findings of the host' if a.mark.fid == '*' }}</div>{% endmacro %}
+
+{% macro trendlist(trend) %}<div class="list">{% for t in trend %}<div class="i small"><span class="mono muted" style="min-width:58px">{{ t.started|short }}</span>{{ pill(t.status) }}<span class="muted">{{ t.n_affected or 0 }} affected</span></div>{% endfor %}</div>{% endmacro %}

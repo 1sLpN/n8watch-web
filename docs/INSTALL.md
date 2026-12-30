@@ -538,10 +538,16 @@ cd ~/tools/n8watch-web && sudo python3 -I -B tests/security_test.py --n8watch /o
 
 **Packages:** `sudo apt update && sudo apt full-upgrade`, then `sudo systemctl restart apache2 n8web-web`.
 
-**New n8watch-web release** (configuration, results and database stay as they are):
+**New n8watch-web release** (configuration, results and database stay as they are). The guided way is in the
+[README](../README.md#updating); by hand: wait until no scan is running and take a snapshot of the VM, because the rollback below
+restores only the program folders and not the database, which a new version may have changed. Without access to GitHub from the
+scanner, copy the two files to the home folder and leave out the `curl` lines.
 
 ```bash
-cd ~ && sha256sum -c --ignore-missing n8watch-web.zip.SHA256SUMS
+cd ~
+curl -fLO https://github.com/1sLpN/n8watch-web/releases/latest/download/n8watch-web.zip
+curl -fLO https://github.com/1sLpN/n8watch-web/releases/latest/download/n8watch-web.zip.SHA256SUMS
+sha256sum -c --ignore-missing n8watch-web.zip.SHA256SUMS      # must print: n8watch-web.zip: OK
 sudo rm -rf ~/tools/n8watch-web && unzip -q ~/n8watch-web.zip -d ~/tools && cd ~/tools/n8watch-web
 
 # core: back up, copy, tighten rights (do not re-run install-core-worker.sh – it asks all configuration questions again)
@@ -557,7 +563,7 @@ sudo ./deploy/install-worker.sh <web-user> && sudo systemctl restart n8web-worke
 then rightly stop the timers and the worker. If `deploy/sso/` changed, run `install-sso.sh` again with the same
 parameters; it does not ask for the secret again.
 
-**Rollback:** stop the services, put the backup back, start again:
+**Rollback** (program folders only; for the database return to the VM snapshot): stop the services, put the backup back, start again:
 
 ```bash
 sudo systemctl stop n8web-worker n8web-web

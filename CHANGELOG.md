@@ -6,17 +6,81 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.0] – 2026-12-30
+
 ### Added
 
 - Reports by e-mail can be sent every day, Mon to Fri, weekly, every 2 weeks or monthly. Existing reports stay weekly. The page
   shows when the next one is due.
 - A test e-mail can go to a single address instead of all recipients, and shows exactly what is entered in the form. The
   button is always visible and says what is missing.
+- **Eight more Active Directory checks** – 62 checks in total, 17 of them Active Directory. They only read, with the normal
+  audit account:
+  - NWATCH-055: passwords in Group Policy Preferences (`cpassword`) in SYSVOL.
+  - NWATCH-056: possible passwords in logon scripts and configuration files in SYSVOL/NETLOGON, always as *review*.
+  - NWATCH-057: accounts without Kerberos pre-authentication (AS-REP roasting); no ticket is requested.
+  - NWATCH-058: accounts with "password not required", reversible encryption or DES only.
+  - NWATCH-059: possible passwords in the description, notes or comment of users and computers, as *review*.
+  - NWATCH-060: Windows computers without LAPS. Hybrid joined computers are *review*, because the password can be in Entra ID.
+  - NWATCH-061: Tier-0 admin accounts without a logon for 90 days or with a password older than a year.
+  - NWATCH-062: domain password policy with short passwords, no lockout or reversible encryption.
+- Passwords that NWATCH-055, 056 and 059 find are masked in memory and appear in no file, database, log, report or e-mail.
+- In front of a password found by NWATCH-056 only the command, names of options, paths and the account stay readable. Any other
+  value on the line, such as an API key or a URL with credentials, is masked too.
+- A file in SYSVOL that is locked, not readable or larger than 2 MB is listed as *review* and never closes what was found in it
+  before (NWATCH-055, 056).
+- An LDAP query that the domain controller refuses counts as an error of the check, no longer as an empty result. This also
+  applies to the older Active Directory checks.
+- Single entries without a device (accounts, files) can be marked as reviewed or accepted, not only the whole finding.
+- Trend and report say from which run on new checks count, because they can raise the score.
+- New settings in `scope.yaml` under `ad:` – `admin_inactive_days`, `admin_password_max_age_days`, `min_password_length`.
+- A test proves that a scan never writes to Active Directory or SYSVOL and keeps no password it finds.
+- NWATCH-063: no account lockout after wrong passwords. This was part of NWATCH-062, which now covers only the password rules
+  (length and reversible encryption). That makes 63 checks in total, 18 of them Active Directory.
+- The host inventory of the *Current state* has the filters of the *Hosts* page with the same numbers: open, critical, review,
+  clean, new, re-checked, not seen, removed. It shows the findings of each host, also as tiles, and links to the host page.
+- The filter bar over the checks of the *Current state* and of every report looks and works like the one of the *Hosts* page: search
+  in front, new filters *Critical*, *New* and *Re-checked*, and a switch between list and tiles that the browser remembers.
+- **Evidence** below every affected entry on the page of a finding: what the tool or the directory answered (at most 20 lines, the
+  decisive part highlighted), with command and time, and mostly a command to check it yourself. It comes from the run that found
+  the entry. Passwords and own SNMP community names stay masked, findings about passwords have no command, and reports and
+  e-mails do not contain evidence. Runs of older versions show it as far as their data goes, without command and time.
+- **Large window** for a finding in the *Current state*, in addition to the side panel: *open large* in the panel or a double click
+  on the finding. It has the tabs Finding, Devices, Evidence, Fix and History; the evidence has the full width, with a searchable
+  list of the entries next to it. ← → goes to the next finding, ↑ ↓ to the next entry, Esc or a click beside the window leads back
+  to the side panel. Every finding has its own address to pass on. In an own view the window shows the networks of that view.
+- The footer of the console shows the build next to the version, for example `n8watch 1.2.0 · build 0a1b2c3`. It is the commit id
+  in the first line of `n8watch-web.zip.gates.txt`. `tools/release.sh` writes it into the archive; a git clone shows only the version.
+- The tables under *Results* → *Findings* and *Hosts* can be sorted by a click on a heading. A second click turns the order round, a
+  third one brings back the usual order. Severity, status, IP addresses and dates are sorted by their meaning, empty cells stay at
+  the end. It works together with search and filters, and the order stays when a filter loads the page again.
+- The update instructions in `README.md` and `docs/INSTALL.md` show the download from GitHub and recommend a VM snapshot first,
+  because a rollback restores only the program folders and not the database.
 
 ### Changed
 
+- The page of a finding is shorter: one line per re-check with the numbers, the names only on a click. Accounts, computers and
+  files have their name in the first column, what all entries have in common is said once, and long tables start with 20 rows.
+- LDAP connections of n8watch refuse every write operation themselves.
+- *Re-check* of a finding from Active Directory runs at the domain controller, also when no device is listed.
 - New and fixed findings in a report are counted since the last report that was sent, with its date, instead of always 7 days.
+- E-mail and report look like the console: logo, tiles, open findings by severity. The e-mail has light colours that mail
+  programs turn dark by themselves; the report is dark on screen and light on paper. The logo is part of the e-mail,
+  nothing is loaded when it is opened.
 - *Delete profile* stands at the top of a scan profile and says that its schedule and report end as well.
+- The large window has four tabs instead of five: Overview, Affected, Fix and History. *Overview* shows what the finding is, risk
+  and fix side by side, the number of affected entries over time and the affected entries at the right. *Affected* replaces Devices
+  and Evidence: one line per entry with name and address, a reason that all entries share once above the list, the evidence next to it.
+- The tab *Fix* of the large window shows what to do at the left – what to check before, numbered steps, the command to verify – and
+  at the right the affected entries, the findings the fix covers, the progress and the planning.
+
+### Fixed
+
+- In the console the side panel of a finding shows again which device, account or file an entry belongs to. The style of the
+  menu had hidden the names since 1.1.0; reports by e-mail and in the archive files were not affected.
+- Pages of the console that load at the same moment no longer disturb each other. They shared one database connection, which could
+  end in "Internal Server Error", "run not found" or incomplete data.
+- Entries such as "DC01.example.local (reason)" show name and reason apart, on the page of a finding and in the large window.
 
 ## [1.1.0] – 2026-12-29
 
@@ -177,6 +241,7 @@ Three more checks in the group attack surface – 54 checks in total, 15 of them
 - Documentation: the MSSQL EPA check logs on to every SQL instance in the scan scope, not only to the allowlist
   (`mssql_epa.only_allowlist: true` restricts it).
 
-[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/1sLpN/n8watch-web/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/1sLpN/n8watch-web/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/1sLpN/n8watch-web/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/1sLpN/n8watch-web/releases/tag/v1.0.0

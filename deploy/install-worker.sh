@@ -19,6 +19,8 @@ if [[ -d $DST ]]; then cp -a "$DST" "$DST.bak-$STAMP"; echo "[+] backup: $DST.ba
 install -d -o root -g root -m 755 "$DST"
 tar -C "$SRC" --exclude=./core --exclude=.git --exclude=__pycache__ --exclude='*.pyc' --exclude=config/web.yaml -cf - . \
   | tar -C "$DST" --no-same-owner -xf -
+# build id for the footer: readable for the console whatever the umask when unpacking; none after an install from a git clone
+if [[ -f $SRC/BUILD ]]; then chmod 644 "$DST/BUILD"; else rm -f "$DST/BUILD"; fi
 chown -R root:root "$DST" && chmod -R go-w "$DST"
 echo "[+] code: $DST (root-owned)"
 

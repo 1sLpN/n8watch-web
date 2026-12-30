@@ -59,8 +59,20 @@ Order as in the finding catalogue. "Auto" = fully automatic, "Cred" = needs the 
 | NWATCH-052 | Exchange CVE-2026-42897 | build in the `X-OWA-Version` header of /owa (no logon) against the fixed builds; build not complete = review | Auto |
 | NWATCH-053 | vCenter CVE-2026-59310/-123890/-123903 | vSphere API `RetrieveServiceContent` (no logon): version and build against the fixed builds | Auto |
 | NWATCH-054 | ASP.NET on IIS CVE-2026-142748 | ordinary GETs by address and known host names: build in the ASP.NET error page or file date of `System.Web.dll` in `WebResource.axd` links; ASP.NET without either = review; no exploit test | Auto |
+| NWATCH-055 | Passwords in Group Policy Preferences | SYSVOL over SMB (read only, in memory): filled `cpassword` in Groups/Services/ScheduledTasks/DataSources/Drives/Printers.xml; not decrypted | Cred |
+| NWATCH-056 | Possible passwords in logon scripts | SYSVOL and NETLOGON: fixed patterns over scripts and configuration files → REVIEW; password masked, nothing tried out | Cred |
+| NWATCH-057 | AS-REP roasting | LDAP: enabled users with DONT_REQ_PREAUTH (no AS-REQ) | Cred |
+| NWATCH-058 | Weak password flags | LDAP userAccountControl: PASSWD_NOTREQD, ENCRYPTED_TEXT_PWD_ALLOWED, USE_DES_KEY_ONLY | Cred |
+| NWATCH-059 | Possible passwords in description fields | LDAP (ldap3): description, info, comment searched in memory → REVIEW; only account and field are kept | Cred |
+| NWATCH-060 | Windows computers without LAPS | LDAP (ldap3): expiry date of old and new LAPS; without it and with `userCertificate` (hybrid join) → review, may be in Entra ID | Cred |
+| NWATCH-061 | Unused admin accounts, old admin passwords | LDAP: Tier-0 accounts as in NWATCH-050, lastLogonTimestamp > `admin_inactive_days`, pwdLastSet > `admin_password_max_age_days` | Cred |
+| NWATCH-062 | Weak domain password policy | LDAP domain object: minPwdLength < `min_password_length`, reversible encryption | Cred |
+| NWATCH-063 | No account lockout | LDAP domain object: lockoutThreshold 0 | Cred |
 
 ## Limits
+
+- NWATCH-055/056: at most 5000 files, 2 MiB per file, 10 minutes. Encoded or composed passwords, compiled programs and scripts
+  on other servers are not found; scripts on other servers are named in the note.
 
 - UDP and service checks only run against hosts that answer in the discovery.
 - `RESOLVED` for LDAP/AD CS checks requires the audit account to be allowed to read; bind errors → `ERROR`.

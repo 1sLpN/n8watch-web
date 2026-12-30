@@ -241,6 +241,10 @@ def main() -> int:
     text = msg.get_body(("plain",)).get_content() + msg.get_body(("html",)).get_content() if msg else ""
     check(len(srv.got) == 1 and rcpt == ["team@example.org"] and tls and msg["Subject"].startswith("n8watch weekly report: Relay checks"), f"sent over TLS: {msg and msg['Subject']}")
     check(text and not re.search(r"\b10\.\d+\.\d+\.\d+", text) and not [n for n in names if n in text] and not list(msg.iter_attachments()), "short e-mail: no addresses, no device names, no attachment")
+    imgs = [x for x in msg.walk() if x["Content-ID"]]
+    html = msg.get_body(("html",)).get_content()
+    check(len(imgs) == 1 and imgs[0].get_payload(decode=True).startswith(b"\x89PNG") and re.findall(r'src="([^"]+)"', html) == ["cid:n8watch-logo"] and "<style" not in html
+          and "url(" not in html, "logo is part of the e-mail; opening it loads nothing from the network")
     check(srv.auth and srv.auth[0][1] and not any(x.upper().startswith(("AUTH", "MAIL", "DATA")) for x in srv.clear), "nothing but EHLO and STARTTLS unencrypted, sign-in only after it")
     f = con.execute("SELECT * FROM report_log").fetchone()
     u = "https://console.example.org/archive/" + (f["file"] or "?")
@@ -267,7 +271,7 @@ def main() -> int:
         con.execute("UPDATE report_log SET next_try='2000-01-01T00:00:00+00:00'")
     worker()
     at = list(srv.got[-1][1].iter_attachments()) if len(srv.got) == 2 else []
-    check(len(at) == 1 and at[0].get_filename().endswith(".html") and "rm" in at[0].get_content() and "<script" not in at[0].get_content(), "second attempt delivers; full report as attachment, no scripts")
+    check(len(at) == 1 and at[0].get_filename().endswith(".html") and "rm" in at[0].get_content() and "<script" not in at[0].get_content() and not re.findall(r'src="(?!data:)', at[0].get_content()), "second attempt delivers; full report as attachment, no scripts")
 
     def last():
         return dict(con.execute("SELECT * FROM report_log ORDER BY id DESC LIMIT 1").fetchone())
@@ -512,7 +516,7 @@ def main() -> int:
     w_, m_ = ms["sent"][-1]
     check(r["status"] == "sent" and w_ == "n8watch@example.org" and [x["emailAddress"]["address"] for x in m_["message"]["toRecipients"]] == ["team@example.org"]
           and m_["saveToSentItems"] is False and "weekly report" in m_["message"]["subject"] and m_["message"]["body"]["contentType"] == "HTML"
-          and not m_["message"]["attachments"], "Microsoft 365: signed in with the certificate, report sent, no copy kept in the mailbox")
+          and [(x["contentId"], x["isInline"]) for x in m_["message"]["attachments"]] == [("n8watch-logo", True)], "Microsoft 365: signed in with the certificate, report sent, no copy kept in the mailbox")
     n = len(ms["tried"])
     ms["roles"] = ["Mail.Send"]
     r = one()

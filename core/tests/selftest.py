@@ -883,8 +883,12 @@ def main():
     fails += not ok_l
     import selection_test                                    # which checks run (selection.py)
     fails += selection_test.run_all()
+    import readonly_test                                     # nothing is written, no password is kept
+    fails += readonly_test.run_all()
     import hostile_test                                      # input that devices and AD objects control
     fails += hostile_test.run_all()
+    import evidence_test                                     # what is kept and shown as evidence of an entry
+    fails += evidence_test.run_all()
     print(f"\nReport: {args.html}")
     print("Result:", "PASSED" if not fails else f"{fails} failures")
     return 1 if fails else 0

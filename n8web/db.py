@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from pathlib import Path
 
 MIGRATIONS = [
@@ -199,6 +200,23 @@ def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
     if not readonly:
         migrate(con)
     return con
+
+
+class Reader:
+    """Read-only access for a server with several threads: every thread has its own connection. Threads that share one can
+    disturb each other's queries (empty or foreign rows), even with a serialized SQLite."""
+
+    def __init__(self, path: Path):
+        self._path, self._own = Path(path), threading.local()
+        self._con()                                # a missing database stops the start, not a request
+
+    def _con(self) -> sqlite3.Connection:
+        if not hasattr(self._own, "c"):
+            self._own.c = connect(self._path, readonly=True)
+        return self._own.c
+
+    def execute(self, sql: str, args=()) -> sqlite3.Cursor:
+        return self._con().execute(sql, args)
 
 
 def version(con: sqlite3.Connection) -> int:

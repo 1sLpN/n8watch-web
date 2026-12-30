@@ -113,7 +113,7 @@ CycloneDX SBOM; every run records the tool versions it used.
 
 - **Exposure score** 0–100 per group (relay/MitM, Active Directory, cleartext & legacy, attack surface),
   always shown with coverage – a low score with low coverage means *unknown*, not *safe*.
-- **Grid and table** of all 54 findings with status *open*, *review*, *no finding*, *info*, *not checked / manual*.
+- **Grid and table** of all 63 findings with status *open*, *review*, *no finding*, *info*, *not checked / manual*.
 - **History** per finding and per host over the last runs.
 - **Host inventory** – devices are tracked by the name they report themselves (SMB, or a TLS certificate that
   lists the host's own IP in its SAN), otherwise by IP. Reverse DNS is deliberately ignored.
@@ -140,7 +140,8 @@ Technical details – what runs when, and how each finding is decided: [docs/TEC
 ```
 scripts/n8watch.py      entry point: run, report, status, compare, …
 scripts/collectors.py   nmap, NetExec, certipy, RelayInformer, passive listener
-scripts/checks.py       evaluation per finding (NWATCH-001 … 054)
+scripts/sysvol.py       reads SYSVOL/NETLOGON (list and read only) and masks passwords
+scripts/checks.py       evaluation per finding (NWATCH-001 … 063)
 scripts/selection.py    which checks run (active checks, scan profiles) and the steps they need
 scripts/scoring.py      exposure score
 scripts/changes.py      run-to-run comparison, device identity

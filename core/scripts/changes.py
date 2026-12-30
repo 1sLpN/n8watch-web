@@ -110,8 +110,16 @@ def same_asset(prev: dict, prev_ip: str, cur: dict, cur_ip: str) -> bool:
     return not da or not db or da == db
 
 
+NO_ADDR = ("AD: ", "SYSVOL: ")       # texts from AD and from files: an address in them is not a device of the scan
+SYSVOL_FIDS = ("NWATCH-055", "NWATCH-056")
+
+
+def entry_ips(entry: str) -> list:
+    return [] if entry.startswith(NO_ADDR) else IP_RE.findall(entry)
+
+
 def entry_ip(entry: str) -> str:
-    m = None if entry.startswith("AD: ") else IP_RE.search(entry)      # AD text is not an address of the scanner
+    m = None if entry.startswith(NO_ADDR) else IP_RE.search(entry)
     return m.group(1) if m else ""
 
 
@@ -138,15 +146,41 @@ CARRIED = re.compile(r" · (?:.* )?not (?:verified in this run|seen since .*)$")
 
 def ad_checked(run: dict, fid: str) -> bool:
     """Did the run check the part of a finding that has no address (AUD-001)? NWATCH-038 lists end-of-life computers
-    from AD ("AD: …") next to the scanned hosts; without the LDAP computer list these entries are not verified."""
+    from AD ("AD: …") next to the scanned hosts; without the LDAP computer list these entries are not verified.
+    NWATCH-055/056 only count as checked after a complete search of SYSVOL."""
+    if fid in SYSVOL_FIDS:                                   # a search that was cut short closes nothing
+        return fid in (run.get("_sysvol_checked") or ()) or bool((run.get("sysvol") or {}).get("complete"))
     if fid != "NWATCH-038" or run.get("_ad_checked"):
         return True
     ldap = run.get("ldap") or {}
     return "error" not in ldap and ldap.get("computers") is not None
 
 
+def unread(run: dict, fid: str) -> list:
+    """NWATCH-055/056: keys of the files and folders in SYSVOL that this run did not look into (no access, locked, too large)."""
+    if fid not in SYSVOL_FIDS:
+        return []
+    if fid in (run.get("_sysvol_unread") or {}):              # base run and later re-checks (state.merge)
+        return list(run["_sysvol_unread"][fid])
+    s, kind = run.get("sysvol") or {}, "gpp" if fid == "NWATCH-055" else "scripts"
+    return sorted({"x:sysvol: " + " ".join(str(x.get("path", "")).split()).lower() for k in ("unreadable", "large")
+                   for x in s.get(k) or [] if x.get("check") == kind})
+
+
+def in_paths(key: str, paths: list) -> bool:
+    """Does the entry belong to one of these files, or lie in one of these folders?"""
+    return any(key == p or key.startswith((p + ":", p + "\\", p + " – ")) for p in paths)
+
+
+def entry_checked(run: dict, fid: str, key: str) -> bool:
+    """AUD-001 for one entry without an address: a file that could not be read closes nothing that was found in it."""
+    return ad_checked(run, fid) and not in_paths(key, unread(run, fid))
+
+
 def _key(entry: str, names: dict) -> str:
-    m = None if entry.startswith("AD: ") else IP_RE.search(entry)      # AD attributes are written by the computer itself
+    if entry.startswith("SYSVOL: "):        # file and masked command; only the last bracket (line, date) may change
+        return "x:" + re.sub(r" \([^()]*\)$", "", CARRIED.sub("", " ".join(entry[:2000].split()))).lower()
+    m = None if entry.startswith(NO_ADDR) else IP_RE.search(entry)     # AD attributes are written by the computer itself
     if not m:
         entry = " ".join(entry[:2000].split())
         k = re.sub(r" ?\([^()]{0,200}\) ?", "", CARRIED.sub("", legacy(entry))).strip().lower()   # e.g. CA or domain entries
@@ -208,7 +242,7 @@ def compare(cur: dict, prev: dict | None, history: list | None = None) -> dict |
         pa = {_key(x, pn): legacy(x) for x in p.get("affected", [])}
         added, newdev, back, fix, unseen = [], [], 0, [], []
         for k in sorted(set(ca) - set(pa)):
-            if k.startswith("x:") and not ad_checked(prev, fid):
+            if k.startswith("x:") and not entry_checked(prev, fid, k):
                 back += 1                          # the previous run had no AD data to compare with
             elif k in prev_dev or k.startswith("x:"):
                 added.append(ca[k])                # was there last time and not affected -> real deterioration
@@ -219,7 +253,7 @@ def compare(cur: dict, prev: dict | None, history: list | None = None) -> dict |
         chk = set(f["checked"]) if "checked" in f else None     # AUD-001: covered by the check in this run?
         for k in sorted(set(pa) - set(ca)):
             eip = entry_ip(pa[k])
-            if k.startswith("x:") and not ad_checked(cur, fid):
+            if k.startswith("x:") and not entry_checked(cur, fid, k):
                 unseen.append(f"{pa[k]} – not verified in this run")
             elif chk is not None and k in cur_dev and not k.startswith("x:") and (
                     not set(ips_cur.get(k, [])) <= chk or (k[2:] in prev_conf and eip and eip not in chk)):

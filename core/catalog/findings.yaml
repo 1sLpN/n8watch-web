@@ -56,3 +56,12 @@ findings:
   - {id: NWATCH-052, title: "Exchange – Known exploited version (CVE-2026-42897)", group: surface, severity: critical, count: hosts}
   - {id: NWATCH-053, title: "vCenter – Known exploited version (three CVEs from 2026)", group: surface, severity: critical, count: hosts}
   - {id: NWATCH-054, title: "IIS – ASP.NET Remote Code Execution \"NemesIIS\" (CVE-2026-142748)", group: surface, severity: critical, count: hosts}
+  - {id: NWATCH-055, title: "Active Directory – Passwords in Group Policy Preferences (cpassword)", group: ad, severity: critical, count: hosts}
+  - {id: NWATCH-056, title: "Active Directory – Possible passwords in logon scripts", group: ad, severity: high, count: hosts}
+  - {id: NWATCH-057, title: "Kerberos – AS-REP roasting possible", group: ad, severity: high, count: hosts}
+  - {id: NWATCH-058, title: "Active Directory – Accounts with weak password flags", group: ad, severity: high, count: hosts}
+  - {id: NWATCH-059, title: "Active Directory – Possible passwords in description fields", group: ad, severity: high, count: hosts}
+  - {id: NWATCH-060, title: "Active Directory – Windows computers without LAPS", group: ad, severity: medium, count: hosts}
+  - {id: NWATCH-061, title: "Active Directory – Unused admin accounts or old admin passwords", group: ad, severity: medium, count: hosts}
+  - {id: NWATCH-062, title: "Active Directory – Weak domain password policy", group: ad, severity: medium, count: domain}
+  - {id: NWATCH-063, title: "Active Directory – No account lockout after wrong passwords", group: ad, severity: medium, count: domain}

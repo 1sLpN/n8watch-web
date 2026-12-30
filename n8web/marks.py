@@ -73,15 +73,35 @@ def label(m: dict) -> str:
     return f"accepted until {m.get('expires')} ({m.get('owner_name') or m.get('owner') or who}): {m['reason']}"
 
 
+def _who(k: str) -> str:
+    """Device or entry in a note, always without a blank (compact() reads the first word as the name)."""
+    return "entry" if k.startswith("x:") else k.split(":", 1)[1]
+
+
 def _names_short(xs: list[str], n: int = 6) -> str:
     return ", ".join(xs[:n]) + (f" +{len(xs) - n}" if len(xs) > n else "")
 
 
-def compact(lines: list[str]) -> list[str]:
+def _of(xs: list[str]) -> str:
+    """"3 hosts", or "3 entries" for accounts and files"""
+    one, many = ("entry", "entries") if any(x.startswith(("ad: ", "sysvol: ")) for x in xs) else ("host", "hosts")
+    return f"{len(xs)} {one if len(xs) == 1 else many}"
+
+
+def _plain(xs: list[str]) -> list[str]:
+    return [re.sub(r"^(?:ad|sysvol): ", "", x) for x in xs]
+
+
+def compact(lines: list[str], split: bool = False) -> list:
+    """split: [{"text": line without names, "names": [(what, [names])]}] – for a page that folds the names away."""
+    out, parts = _compact(lines)
+    return parts if split else out
+
+
+def _compact(lines: list[str]) -> tuple[list[str], list[dict]]:
     """Group per-host notes for display: one line per mark and one per re-check run instead of one per host.
     "✓ WS-1 reviewed by a: x" ×28      -> "✓ reviewed by a: x – 28 hosts: WS-1, WS-2, … +22"
     "16 Dec 12:10 · rid: WS-1 fixed"   -> "16 Dec 12:10 · rid: 2 fixed (WS-1, WS-2) · 4 still open (…)" """
-    import re
     marks: dict = {}
     runs: dict = {}
     carried: dict = {}
@@ -91,24 +111,31 @@ def compact(lines: list[str]) -> list[str]:
         if m and not t.startswith("✓ reviewed by") and not t.startswith("✓ accepted"):
             marks.setdefault((m.group(1), m.group(3)), []).append(m.group(2))
             continue
-        m = re.match(r"^(.+? · \S+): (\S+) (fixed|new|still open)$", t)
+        m = re.match(r"^(.+? · \S+): (.+) (fixed|new|still open)$", t)
         if m:
             runs.setdefault(m.group(1), {}).setdefault(m.group(3), []).append(m.group(2))
             continue
-        m = re.match(r"^([◌◐]) (\S+) (not (?:seen since|verified in) .+)$", t)
+        m = re.match(r"^([◌◐]) (.+?) (not (?:seen since|verified in) .+)$", t)
         if m:
             carried.setdefault((m.group(1), m.group(3)), []).append(m.group(2))
             continue
         other.append(t)
-    out = list(other)
+    out, parts = list(other), [{"text": x, "names": []} for x in other]
     for head, kinds in runs.items():
-        out.append(head + ": " + " · ".join(f"{len(v)} {k} ({_names_short(v, 4)})"
-                                            for k in ("fixed", "still open", "new") if (v := kinds.get(k))))
+        ks = [(k, _plain(kinds[k])) for k in ("fixed", "still open", "new") if kinds.get(k)]
+        out.append(head + ": " + " · ".join(f"{len(v)} {k} ({_names_short(v, 4)})" for k, v in ks))
+        parts.append({"text": head + ": " + " · ".join(f"{len(v)} {k}" for k, v in ks), "names": ks})
     for (sym, lab), hosts in marks.items():
+        if set(hosts) == {"entry"}:
+            out.append(f"{sym} {lab} – {len(hosts)} entr{'ies' if len(hosts) > 1 else 'y'}")
+            parts.append({"text": out[-1], "names": []})
+            continue
         out.append(f"{sym} {lab} – {len(hosts)} host{'s' if len(hosts) > 1 else ''}: {_names_short(hosts)}")
+        parts.append({"text": f"{sym} {lab} – {_of(hosts)}", "names": [("", hosts)]})
     for (sym, lab), hosts in carried.items():
-        out.append(f"{sym} {len(hosts)} host{'s' if len(hosts) > 1 else ''} {lab}: {_names_short(hosts)}")
-    return out
+        out.append(f"{sym} {_of(hosts)} {lab}: {_names_short(_plain(hosts))}")
+        parts.append({"text": f"{sym} {_of(hosts)} {lab}", "names": [("", _plain(hosts))]})
+    return out, parts
 
 
 def apply(data: dict, marks: list[dict], ckey: dict | None = None) -> tuple[dict, dict, dict]:
@@ -136,14 +163,14 @@ def apply(data: dict, marks: list[dict], ckey: dict | None = None) -> tuple[dict
         keep = []
         for e in f["affected"]:
             k = (ckey or {}).get((f["id"], e)) or changes._key(e, names)
-            m = find(f["id"], "*" if k.startswith("x:") else k)
+            m = find(f["id"], k)                       # "x:…": an entry without a device – marked by its own text
             if m and m["kind"] == "reviewed":
                 cnt["reviewed"] += 1
-                notes.setdefault(f["id"], []).append(f"✓ {k.split(':', 1)[1]} {label(m)}")
+                notes.setdefault(f["id"], []).append(f"✓ {_who(k)} {label(m)}")
                 continue
             if m and m["kind"] == "accepted":
                 cnt["accepted"] += 1
-                notes.setdefault(f["id"], []).append(f"⚑ {k.split(':', 1)[1]} {label(m)}")
+                notes.setdefault(f["id"], []).append(f"⚑ {_who(k)} {label(m)}")
             keep.append(e)
         nf = dict(f, affected=keep)
         if not keep and f["status"] in ("OPEN", "REVIEW"):

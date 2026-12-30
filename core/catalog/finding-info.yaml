@@ -216,3 +216,39 @@ NWATCH-054:
   description: The web server runs ASP.NET on the .NET Framework (CVE-2026-142748 "NemesIIS", CVSS 9.8, actively exploited). OPEN means an error page shows a build without the update of 8 December 2026, or the file date of System.Web.dll is older than the fix. REVIEW means ASP.NET runs there, but the patch level cannot be proven over the network. ASP.NET Core is not affected.
   risk: Code execution on the web server without a logon – also on Exchange, SharePoint and other products that run on IIS.
   fix: Install the .NET Framework update of December 2026 and the separate IIS update of 10 December 2026 (CVE-2026-105519), then restart the server – restarting IIS is not enough. If an attack is suspected, also replace the ASP.NET machine keys.
+NWATCH-055:
+  description: Files of Group Policy Preferences in SYSVOL still hold a password (field cpassword). It is encrypted, but Microsoft published the key. Since the update MS14-025 (2014) no new ones can be created, old entries stay.
+  risk: Every domain user can read the file and turn the password into clear text – often the local administrator of many computers or a service account.
+  fix: Delete the entry from the GPO and change the password everywhere it is used – it counts as known. Use LAPS for local administrators and gMSA for services.
+NWATCH-056:
+  description: Scripts or configuration files in SYSVOL/NETLOGON seem to hold a password in clear text. n8watch compares each line with fixed patterns, runs nothing and tries nothing out. The password is masked while reading and never stored.
+  risk: Every domain user can read these files and use the account.
+  fix: Remove the password from the script (sign in with the user's own account, gMSA, scheduled task with a stored account) and change it. Mark a false alarm as reviewed – a changed line shows up again.
+NWATCH-057:
+  description: Enabled accounts do not require Kerberos pre-authentication (flag "Do not require Kerberos preauthentication").
+  risk: Anyone in the network can request an encrypted answer for these accounts without a password and guess the password offline (AS-REP roasting).
+  fix: Remove the flag on the account; if an old application needs it, use a random password of at least 25 characters.
+NWATCH-058:
+  description: Enabled accounts carry a flag that weakens the password – no password required, password stored with reversible encryption, or Kerberos with DES only.
+  risk: The account may have an empty password, its password can be read in clear text from a copy of the AD database, or its tickets are easy to crack.
+  fix: Remove the flag, then set a new password (reversible storage only ends with the next change). For computer accounts reset the flag after the domain join.
+NWATCH-059:
+  description: The description, notes or comment field of an account seems to hold a password. n8watch shows only the account and the field, never the text.
+  risk: Every domain user can read these fields.
+  fix: Empty the field and change the password. Mark a false alarm as reviewed.
+NWATCH-060:
+  description: Active Windows computers have no password managed by LAPS in AD (neither the old LAPS nor Windows LAPS). Hybrid joined computers count as review, because Windows LAPS can keep the password in Entra ID, which is not visible in AD.
+  risk: The local administrator often has the same password on many computers – one taken over computer opens the others.
+  fix: Roll out Windows LAPS by GPO or Intune; for hybrid joined computers check the LAPS state in Entra ID (Devices, Local administrator password recovery).
+NWATCH-061:
+  description: Active Tier-0 admin accounts have not been used for a long time or have a very old password.
+  risk: Nobody notices the misuse of a forgotten admin account, and old passwords are more likely to be known.
+  fix: Disable accounts nobody uses, change old passwords. For the break-glass account document the change and accept the risk for the missing logon.
+NWATCH-062:
+  description: The password policy of the domain allows short passwords or stores passwords with reversible encryption.
+  risk: Passwords can be guessed – by trying them against many accounts or offline from a captured hash.
+  fix: At least 12, better 14 characters, no reversible encryption; stricter fine-grained policies for admin and service accounts.
+NWATCH-063:
+  description: The domain never locks an account, no matter how many wrong passwords are tried.
+  risk: Passwords can be guessed against the domain controllers without a limit.
+  fix: Set a lockout after about 10 wrong attempts, for example for 15 minutes. A much lower limit makes it easy to lock out users on purpose. Without a lockout, watch events 4625, 4768 and 4771 and accept the risk with a reason.

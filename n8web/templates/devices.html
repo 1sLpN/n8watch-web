@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Hosts{% endblock %}
+{% set SEV_RANK = {'critical': 5, 'high': 4, 'medium': 3, 'low': 2, 'info': 1} %}
 {% macro qs(ff=f, gg=g, vv=v, ss='') %}?f={{ ff }}&g={{ gg }}&v={{ vv }}{% if ss %}&sel={{ ss|key }}{% endif %}{% if qtext %}&q={{ qtext|urlencode }}{% endif %}{% endmacro %}
 {% macro chips(h) %}{% for it in h['items'] if it.status in ('OPEN', 'REVIEW') %}{% if it.mark and it.mark.kind == 'reviewed' %}<span class="fid" style="color:#57b8ff;border:1px solid rgba(87,184,255,.4);text-decoration:line-through" title="{{ it.fid }} reviewed: {{ it.mark.reason }}">{{ it.fid[-3:] }}</span>{% elif it.mark %}<span class="fid" style="color:#a9b6c9;border:1px solid #566479" title="{{ it.fid }} accepted until {{ it.mark.expires }}: {{ it.mark.reason }}">⚑{{ it.fid[-3:] }}</span>{% else %}<span class="fid{{ ' rev' if it.status == 'REVIEW' }}" style="color:{{ SEV_COL[it.sev] }};background:color-mix(in srgb,{{ SEV_COL[it.sev] }} 15%,transparent)" title="{{ it.fid }} {{ it.title }}">{{ it.fid[-3:] }}</span>{% endif %}{% endfor %}{% endmacro %}
 {% block main %}
@@ -29,8 +30,8 @@
 <form class="filters hostbar" method="get" action="/devices">
   <input type="search" name="q" value="{{ qtext }}" placeholder="Search name, IP, OS, finding …" aria-label="Search hosts" class="hb-q">
   <span class="hb-sep" aria-hidden="true"></span>
-  {% for k, lbl, col in [('all', 'All', ''), ('open', 'Open', '#ff465a'), ('crit', 'Critical', '#ff465a'), ('review', 'Review', '#ff9d3c'), ('clean', 'Clean', '#56e0bf'), ('new', 'New', '#57b8ff'), ('rc', '↻ Re-checked', '#57b8ff'), ('gone', '◌ Not seen', '#76859e'), ('long', 'Not seen > ' ~ long_days ~ ' d', '#76859e'), ('retired', 'Removed', '#566479')] %}
-  <a class="chip{{ ' on' if f == k }}" href="{{ qs(k) }}">{% if col %}<i class="dot{{ ' ring' if k == 'crit' }}" style="background:{{ col }};color:{{ col }}"></i>{% endif %}{{ lbl }} {{ counts[k] }}</a>
+  {% for k, lbl, col in host_filters %}
+  <a class="chip{{ ' on' if f == k }}" href="{{ qs(k) }}">{% if col %}<i class="dot{{ ' ring' if k == 'crit' }}" style="background:{{ col }};color:{{ col }}"></i>{% endif %}{{ lbl|replace('{days}', long_days) }} {{ counts[k] }}</a>
   {% endfor %}
   <input type="hidden" name="f" value="{{ f }}"><input type="hidden" name="v" value="{{ v }}">
   <span class="hb-end">
@@ -70,18 +71,18 @@
     <input name="reason" maxlength="500" required placeholder="reason, e.g. scrapped – ticket 4711" style="flex:1 1 240px">
     <button type="submit" class="btn">Remove selected</button>
   </form>{% endif %}
-  <section class="card" style="padding:0"><div class="scroll"><table class="t ht1" style="min-width:1040px;table-layout:fixed">
-  <thead><tr>{% if bulk %}<th scope="col" style="width:3%"><input type="checkbox" data-checkall="dev" aria-label="select all"></th>{% endif %}<th scope="col" style="width:14%">Host</th><th scope="col" style="width:10%">IP</th><th scope="col" style="width:25%">OS</th><th scope="col" style="width:6%" class="num">Open</th><th scope="col" style="width:7%" class="num">Review</th><th scope="col" style="width:18%">Findings</th><th scope="col" style="width:6%" class="num">Points</th><th scope="col" style="width:14%">Last checked</th></tr></thead>
+  <section class="card" style="padding:0"><div class="scroll"><table class="t ht1" data-sortable="hosts" data-order="points" style="min-width:1040px;table-layout:fixed">
+  <thead><tr>{% if bulk %}<th scope="col" style="width:3%"><input type="checkbox" data-checkall="dev" aria-label="select all"></th>{% endif %}<th scope="col" style="width:14%" data-sort="text">Host</th><th scope="col" style="width:10%" data-sort="text">IP</th><th scope="col" style="width:25%" data-sort="text">OS</th><th scope="col" style="width:6%" class="num" data-sort="num">Open</th><th scope="col" style="width:7%" class="num" data-sort="num">Review</th><th scope="col" style="width:18%" data-sort="num" title="by worst severity, then by number">Findings</th><th scope="col" style="width:6%" class="num" data-sort="num" data-col="points">Points</th><th scope="col" style="width:14%" data-sort="num">Last checked</th></tr></thead>
   <tbody>
   {% for h in hosts %}
   <tr class="rowlink{{ ' rsel' if sel and sel.key == h.key }}" data-panel data-href="{{ qs(f, g, v, h.key) }}">
     {% if bulk %}<td><input type="checkbox" name="dev" value="{{ h.key }}" form="bulkretire" aria-label="select {{ h.label }}"></td>{% endif %}
-    <th scope="row" style="box-shadow:inset 3px 0 0 {{ SEV_COL[h.worst] if h.worst else ('#56e0bf' if h.seen_now else '#566479') }}"><a href="{{ qs(f, g, v, h.key) }}" data-panel class="mono" style="color:{{ 'var(--ink)' if h.seen_now else '#a9b6c9' }};font-size:12px">{{ '◌ ' if not h.seen_now }}{{ h.label }}</a></th>
-    <td class="mono small">{{ h.ip or '' }}{% if h.conflict %} <span class="conflict" title="Identity conflict: {{ h.label }} answered on {{ h.conflict|join(', ') }} at the same time (LAN + Wi-Fi, or two devices with the same name). Findings close only once every address was checked.">⚠ {{ h.conflict|length }} IPs</span>{% endif %}</td><td class="small muted" title="{{ h.os }}">{{ h.os }}</td>
+    <th scope="row" data-s="{{ h.label }}" style="box-shadow:inset 3px 0 0 {{ SEV_COL[h.worst] if h.worst else ('#56e0bf' if h.seen_now else '#566479') }}"><a href="{{ qs(f, g, v, h.key) }}" data-panel class="mono" style="color:{{ 'var(--ink)' if h.seen_now else '#a9b6c9' }};font-size:12px">{{ '◌ ' if not h.seen_now }}{{ h.label }}</a></th>
+    <td class="mono small" data-s="{{ h.ip or '' }}">{{ h.ip or '' }}{% if h.conflict %} <span class="conflict" title="Identity conflict: {{ h.label }} answered on {{ h.conflict|join(', ') }} at the same time (LAN + Wi-Fi, or two devices with the same name). Findings close only once every address was checked.">⚠ {{ h.conflict|length }} IPs</span>{% endif %}</td><td class="small muted" title="{{ h.os }}">{{ h.os }}</td>
     <td class="num" style="color:#ff465a">{{ h.n_open or '' }}</td><td class="num" style="color:#ff9d3c">{{ h.n_review or '' }}</td>
-    <td title="{% for it in h['items'] if it.status in ('OPEN', 'REVIEW') %}{{ it.fid }} {% endfor %}"><span style="display:flex;flex-wrap:nowrap;gap:3px;overflow:hidden">{{ chips(h) }}</span></td>
+    {% set nf = h['items']|selectattr('status', 'in', ('OPEN', 'REVIEW'))|list|length %}<td data-s="{{ SEV_RANK.get(h.worst, 0) * 1000 + nf if nf else '' }}" title="{% for it in h['items'] if it.status in ('OPEN', 'REVIEW') %}{{ it.fid }} {% endfor %}"><span style="display:flex;flex-wrap:nowrap;gap:3px;overflow:hidden">{{ chips(h) }}</span></td>
     <td class="num">{{ h.pts }}</td>
-    <td class="mono small" style="color:{{ '#57b8ff' if h.rc else ('#ff9d3c' if h.long else 'var(--muted)') }}">{% if h.retired %}removed {{ h.retired.created_at|short }}{% elif not h.seen_now %}seen {{ h.last_seen|short if h.last_seen else '–' }}{{ ' · > ' ~ long_days ~ ' d' if h.long }}{% else %}{{ h.checked|dt('%d %b %H:%M') if h.checked else '–' }}{{ ' ↻' if h.rc }}{% endif %}</td>
+    {% set when = h.retired.created_at if h.retired else (h.checked if h.seen_now else h.last_seen) %}<td class="mono small" data-s="{{ when|dt('%Y%m%d%H%M%S') if when else '' }}" style="color:{{ '#57b8ff' if h.rc else ('#ff9d3c' if h.long else 'var(--muted)') }}">{% if h.retired %}removed {{ h.retired.created_at|short }}{% elif not h.seen_now %}seen {{ h.last_seen|short if h.last_seen else '–' }}{{ ' · > ' ~ long_days ~ ' d' if h.long }}{% else %}{{ h.checked|dt('%d %b %H:%M') if h.checked else '–' }}{{ ' ↻' if h.rc }}{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody></table></div></section>

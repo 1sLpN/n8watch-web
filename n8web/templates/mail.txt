@@ -1,7 +1,7 @@
 {% autoescape false %}{% if test %}This is a test e-mail.
 
 {% endif %}n8watch {{ d.kind }}: {{ d.name }} ({{ d.period }})
-{{ d.n_checks }} checks, {{ d.targets if attach else ('whole scope' if d.targets == 'whole scope' else 'selected targets') }}, last scan {{ d.scan }}
+{{ d.n_checks }} check{{ 's' if d.n_checks != 1 }}, {{ d.targets if attach else ('whole scope' if d.targets == 'whole scope' else 'selected targets') }}, last scan {{ d.scan }}
 {% if d.old %}
 NO SCAN IN THE LAST 7 DAYS. The values are from {{ d.scan }}.
 {% endif %}
@@ -11,7 +11,7 @@ To review:                  {{ d.review }}
 New since {{ d.since }}:       {{ d.nums.new if d.nums.new is not none else 'not known' }}
 Fixed since {{ d.since }}:     {{ d.nums.fixed if d.nums.fixed is not none else 'not known' }}
 Affected devices:           {{ d.nums.hosts }}
-{% if d.unchecked %}Not checked:                {{ d.unchecked }} checks had no result
+{% if d.unchecked %}Not checked:                {{ d.unchecked }} check{{ 's' if d.unchecked != 1 }} had no result
 {% endif %}
 
 {% if link %}Details (after signing in): {{ link }}

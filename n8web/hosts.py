@@ -103,3 +103,16 @@ def build(m: dict, sc: dict, devrows: list, titles: dict, find=None, retired: di
         h["state"] = "open" if h["n_open"] else ("review" if h["n_review"] else "clean")
         h["rc"] = h["checked_by"] == "re-check"
     return H
+
+
+def flags(h: dict, full_run: str) -> set:
+    """The filters a host belongs to – one definition for the Hosts page and the host inventory of the current state."""
+    if h["retired"]:
+        return {"retired"}
+    seen, out = h["seen_now"], set()
+    for name, ok in (("all", seen), ("open", h["n_open"]), ("crit", h["worst"] == "critical"), ("review", h["n_review"] and not h["n_open"]),
+                     ("clean", seen and not h["n_open"] and not h["n_review"]), ("new", seen and h["first_run"] == full_run),
+                     ("rc", h["rc"]), ("gone", not seen), ("long", h["long"])):
+        if ok:
+            out.add(name)
+    return out

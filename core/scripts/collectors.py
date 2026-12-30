@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import selection as S
+import sysvol
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 IP_RE = r"(\d{1,3}(?:\.\d{1,3}){3})"
@@ -169,6 +170,7 @@ class Runner:
         # NetExec creates a database with credentials (cleartext) and logs under $HOME/.nxc: HOME in the tmpfs folder
         self.nxc_home = self.runtime / "nxc-home"
         self.status: dict = {}              # per tool call: exit code, timeout, truncated, seconds
+        self.calls: dict = {}               # per tool call: command line, start and end (evidence.py)
         self.max_output = MAX_OUTPUT
         self._procs: set = set()            # running tool calls: stopped before the runtime folder is removed
         # remove it on every way out (normal end, error, Ctrl+C, SIGTERM -> SystemExit)
@@ -337,6 +339,11 @@ class Runner:
                                          f"phase {n['rest']} left" if n.get("rest") else "") if x)
             self.ui.cmd_progress(txt)
 
+    def _called(self, name: str, cmd: list[str], started: str, redact: list[str] | None) -> None:
+        import evidence
+        self.calls[name] = {"cmd": self.redact(evidence.show_cmd([self.redact(c, redact) for c in cmd], [str(self.runtime)]), redact),
+                            "at": started, "end": now_iso()}
+
     def _show(self, cmd: list[str], redact: list[str] | None) -> str:
         # each argument on its own: shlex.join rewrites quotes, and the secret would no longer be found
         return self.redact(shlex.join([self.redact(c, redact) for c in cmd]), redact)
@@ -351,7 +358,7 @@ class Runner:
             raise ValueError("secret on the command line")      # programming error – never run it
         cmd, timeout, extra = self._prepare(cmd, timeout, redact)
         shown = self._show(cmd, redact)
-        t0 = time.time()
+        t0, started = time.time(), now_iso()
         if self.ui:
             self.ui.cmd_start(name, shown)
         else:
@@ -367,6 +374,7 @@ class Runner:
             self.ui.cmd_end(name, time.time() - t0, okay and rc in ok_rc, note)
         elif note:
             self.log(f"  ! {note}")
+        self._called(name, cmd, started, redact)
         out = self.redact(out)
         write_private(self.raw / f"{name}.txt", out)
         return out
@@ -378,8 +386,9 @@ class Runner:
         Outputs are joined; hosts that timed out are listed in self.timeouts[name]."""
         from concurrent.futures import ThreadPoolExecutor
         # only a whole argument is the placeholder – never a part of another one (a password may contain anything)
-        shown = self._show([f"<{len(hosts)} hosts one by one>" if c == "{host}" else c for c in cmd], redact)
-        t0 = time.time()
+        many = [f"<{len(hosts)} hosts one by one>" if c == "{host}" else c for c in cmd]
+        shown = self._show(many, redact)
+        t0, started = time.time(), now_iso()
         if self.ui:
             self.ui.cmd_start(name, shown)
         else:
@@ -405,6 +414,7 @@ class Runner:
             self.ui.cmd_end(name, time.time() - t0, not slow, note)
         elif slow:
             self.log(f"  ! {note}")
+        self._called(name, many, started, redact)
         out = self.redact("\n".join(outs))
         write_private(self.raw / f"{name}.txt", out)
         return out
@@ -1342,13 +1352,35 @@ def _filetime(v: str) -> str | None:
         return None
 
 
+def _gentime(v: str) -> str | None:
+    """whenCreated: 20260131093000.0Z -> ISO string (UTC)."""
+    m = re.match(r"(\d{14})(?:\.\d+)?Z$", str(v or ""))
+    return datetime.strptime(m.group(1), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc).isoformat() if m else None
+
+
 # the LDAP queries of both clients (NetExec and ldap3) – one definition, one evaluation (ldap_shape)
 LDAP_QUERIES = {
-    "domain": ("(objectClass=domain)", ["ms-DS-MachineAccountQuota", "gPLink", "gPOptions"]),
+    "domain": ("(objectClass=domain)", ["ms-DS-MachineAccountQuota", "gPLink", "gPOptions", "minPwdLength", "lockoutThreshold",
+                                        "pwdProperties", "pwdHistoryLength"]),
     "krbtgt": ("(sAMAccountName=krbtgt)", ["pwdLastSet"]),
     "spn": ("(&(objectCategory=person)(objectClass=user)(servicePrincipalName=*)"
             "(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(sAMAccountName=krbtgt)))",
             ["sAMAccountName", "servicePrincipalName"]),
+    # enabled accounts without Kerberos pre-authentication (no ticket is requested)
+    "asrep": ("(&(objectCategory=person)(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:=4194304)"
+              "(!(userAccountControl:1.2.840.113556.1.4.803:=2)))", ["sAMAccountName"]),
+    # enabled accounts (users and computers, no trusts) with "password not required", reversible encryption or DES only
+    "weakflags": ("(&(objectClass=user)(userAccountControl:1.2.840.113556.1.4.804:=2097312)"
+                  "(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(userAccountControl:1.2.840.113556.1.4.803:=2048)))",
+                  ["sAMAccountName", "userAccountControl"]),
+    # text fields every domain user can read; the texts are searched in memory and never stored
+    "texts": ("(&(objectClass=user)(|(description=*)(info=*)(comment=*))(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
+              ["sAMAccountName", "description", "info", "comment"]),
+    # LAPS: only the expiry dates, never the attributes with the password. userCertificate: device certificate of a hybrid join
+    "laps": ("(&(objectCategory=computer)(operatingSystem=Windows*)(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
+             "(!(userAccountControl:1.2.840.113556.1.4.803:=8192)))",
+             ["dNSHostName", "operatingSystem", "lastLogonTimestamp", "ms-Mcs-AdmPwdExpirationTime",
+              "msLAPS-PasswordExpirationTime", "userCertificate", "servicePrincipalName"]),
     "unconstrained": ("(&(userAccountControl:1.2.840.113556.1.4.803:=524288)"
                       "(!(userAccountControl:1.2.840.113556.1.4.803:=8192)))", ["sAMAccountName"]),
     "mssql": ("(servicePrincipalName=MSSQLSvc/*)", ["servicePrincipalName"]),
@@ -1359,16 +1391,28 @@ LDAP_QUERIES = {
     # AdminSDHolder marks (adminCount=1 – members of protected groups, also nested) with its groups
     "groups": ("(objectCategory=group)", ["primaryGroupToken", "memberOf"]),
     "admins": ("(&(objectCategory=person)(objectClass=user)(adminCount=1))",
-               ["sAMAccountName", "userAccountControl", "memberOf", "primaryGroupID"]),
+               ["sAMAccountName", "userAccountControl", "memberOf", "primaryGroupID", "pwdLastSet", "lastLogonTimestamp", "whenCreated"]),
     # NTLMv1: domain controllers, the OUs with linked GPOs and the GPOs (name, disabled parts)
     "dcs": ("(userAccountControl:1.2.840.113556.1.4.803:=8192)", ["dNSHostName", "operatingSystem"]),
     "gpo_ous": ("(&(objectClass=organizationalUnit)(gPLink=*))", ["gPLink", "gPOptions"]),
     "gpos": ("(objectClass=groupPolicyContainer)", ["displayName", "flags", "cn"]),
 }
 # query -> checks it serves; a query nobody needs is not sent
-QUERY_CHECKS = {"domain": ("012", "051"), "krbtgt": ("011",), "spn": ("013",), "unconstrained": ("014",),
-                "mssql": ("021", "047"), "computers": ("038",), "groups": ("050",), "admins": ("050",),
-                "dcs": ("051",), "gpo_ous": ("051",), "gpos": ("051",)}
+QUERY_CHECKS = {"domain": ("012", "051", "062", "063"), "krbtgt": ("011",), "spn": ("013",), "unconstrained": ("014",),
+                "mssql": ("021", "047"), "computers": ("038",), "groups": ("050", "061"), "admins": ("050", "061"),
+                "dcs": ("051",), "gpo_ous": ("051",), "gpos": ("051", "055", "056"), "asrep": ("057",),
+                "weakflags": ("058",), "texts": ("059",), "laps": ("060",)}
+# NetExec writes every answer into raw/ (the texts may hold passwords) and splits values at blanks: only with ldap3
+LDAP3_ONLY = ("texts", "laps")
+# queries that serve one check only -> its part of the result: refused by the DC, only this check has no result
+OWN_RESULT = {"asrep": "asrep", "weakflags": "weak_flags", "texts": "text_passwords", "laps": "laps"}
+
+
+class QueryRefused(RuntimeError):
+    """The DC answered an LDAP query with an error: an empty or cut list is no all-clear."""
+
+
+WEAK_FLAGS = {32: "password not required", 128: "password stored with reversible encryption", 2097152: "Kerberos with DES only"}
 TIER0_RIDS = {512: "Domain Admins", 518: "Schema Admins", 519: "Enterprise Admins", 544: "Administrators"}
 PROTECTED_USERS_RID = 525
 
@@ -1417,7 +1461,9 @@ def tier0_shape(res: dict) -> dict:
         if not tier0:
             continue                                            # adminCount left over from an earlier membership
         out.append({"user": (a.get("sAMAccountName") or [u["dn"]])[0], "groups": tier0,
-                    "protected": bool(pu and pu in allg)})
+                    "protected": bool(pu and pu in allg), "pwdlastset": _filetime((a.get("pwdLastSet") or [""])[0]),
+                    "lastlogon": _filetime((a.get("lastLogonTimestamp") or [""])[0]),
+                    "created": _gentime((a.get("whenCreated") or [""])[0])})
     return {"accounts": sorted(out, key=lambda x: x["user"].lower()), "protected_users_found": bool(pu)}
 
 
@@ -1534,6 +1580,60 @@ def _short_text(s, limit: int = 120) -> str:
     return " ".join(str(s or "")[:limit * 10].split())[:limit]
 
 
+def ad_accounts_shape(cfg: dict, res: dict, via: str) -> dict:
+    """NWATCH-057 to 060, 062 and 063: accounts and settings from LDAP. The text fields are only searched: the result holds the
+    account and the name of the field, never the text."""
+    def first(o, k, default=""):
+        return (o["attrs"].get(k) or [default])[0]
+
+    def name(o):
+        return _short_text((o.get("raw") or {}).get("sAMAccountName") or first(o, "sAMAccountName", o["dn"]), 255)
+    out: dict = {}
+    only3 = {"error": "only with the ldap3 client (ad.ldap_client: ldap3)", "not_checked": True}
+    if "asrep" in res:
+        out["asrep"] = sorted({name(o) for o in res["asrep"]}, key=str.lower)
+    if "weakflags" in res:
+        fl = {name(o): int(first(o, "userAccountControl", "0") or 0) for o in res["weakflags"]}
+        out["weak_flags"] = [{"user": u, "uac": n, "flags": [t for b, t in WEAK_FLAGS.items() if n & b]}
+                             for u, n in sorted(fl.items(), key=lambda x: x[0].lower()) if any(n & b for b in WEAK_FLAGS)]
+    if "texts" in res:
+        hits = []
+        for o in res["texts"]:
+            fields = [k for k in ("description", "info", "comment") if any(sysvol.text_has_password(t) for t in o["attrs"].get(k) or [])]
+            if fields:
+                hits.append({"user": name(o), "fields": fields})
+        out["text_passwords"] = {"accounts": sorted(hits, key=lambda x: x["user"].lower()), "searched": len(res["texts"])}
+    elif S.want(cfg, "059"):
+        out["text_passwords"] = only3
+    if "laps" in res:
+        pcs = []
+        for o in res["laps"]:
+            a = o["attrs"]
+            if any(x.lower().startswith("msclustervirtualserver/") for x in a.get("servicePrincipalName") or []):
+                continue                                        # name of a cluster, no machine with a local administrator
+            pcs.append({"name": _short_text(first(o, "dNSHostName") or o["dn"].split(",")[0][3:], 255),
+                        "os": _short_text((o.get("raw") or {}).get("operatingSystem") or " ".join(a.get("operatingSystem") or [])),
+                        "lastlogon": _filetime(first(o, "lastLogonTimestamp")),
+                        "laps": "new" if first(o, "msLAPS-PasswordExpirationTime", "0") not in ("", "0") else
+                                "old" if first(o, "ms-Mcs-AdmPwdExpirationTime", "0") not in ("", "0") else "",
+                        "hybrid": bool(a.get("userCertificate"))})
+        out["laps"] = {"computers": sorted(pcs, key=lambda x: x["name"].lower())}
+    elif S.want(cfg, "060"):
+        out["laps"] = only3
+    if S.want(cfg, "062", "063"):
+        d = next((o for o in res.get("domain", []) if o["attrs"].get("minPwdLength")), None)
+        num = lambda k: int(first(d, k)) if re.fullmatch(r"-?\d+", str(first(d, k))) else None  # noqa: E731
+        out["pw_policy"] = {"min_length": num("minPwdLength"), "lockout": num("lockoutThreshold"),
+                            "properties": num("pwdProperties"), "history": num("pwdHistoryLength")} if d else \
+            {"error": "password policy of the domain not readable"}
+    if S.want(cfg, "055", "056"):
+        out["gpo_names"] = {}
+        for g in res.get("gpos", []):
+            guid = (first(g, "cn") or g["dn"].split(",")[0].split("=", 1)[-1]).lower()
+            out["gpo_names"][guid] = _short_text((g.get("raw") or {}).get("displayName") or " ".join(g["attrs"].get("displayName") or []))
+    return out
+
+
 def ldap_shape(r: Runner, cfg: dict, creds: dict, res: dict, krbtgt_meta, via: str) -> dict:
     """Query results of either client -> the LDAP part of result.json.
     res: {query name: [{dn, attrs: {name: [text values]}, raw: {name: text}}]}; krbtgt_meta(): text with the
@@ -1564,7 +1664,8 @@ def ldap_shape(r: Runner, cfg: dict, creds: dict, res: dict, krbtgt_meta, via: s
             "version": _short_text(raw.get("operatingSystemVersion") or " ".join(a.get("operatingSystemVersion") or [])),
             "lastlogon": _filetime((a.get("lastLogonTimestamp") or [""])[0]),
         })
-    if not S.want(cfg, "050", "051"):
+    out.update(ad_accounts_shape(cfg, res, via))
+    if not S.want(cfg, "050", "051", "061"):
         out["tier0"] = out["ntlmv1"] = {"error": "not part of this scan", "not_checked": True}
     elif via == "ldap3":
         out["tier0"] = tier0_shape(res)
@@ -1609,7 +1710,7 @@ def ldap_collect_nxc(r: Runner, cfg: dict, creds: dict) -> dict | None:
     base = [nxc, "ldap", dc, "-u", user, "-p", pw, "-d", dom]
     res = {}
     for name, (flt, attrs) in LDAP_QUERIES.items():
-        if not S.want(cfg, *QUERY_CHECKS[name]):
+        if not S.want(cfg, *QUERY_CHECKS[name]) or name in LDAP3_ONLY:
             continue
         txt = r.run(f"nxc_ldap_query_{name}", base + ["--query", flt, " ".join(attrs)], redact=[pw])
         if "[-]" in txt and "Response for object" not in txt:
@@ -1743,6 +1844,26 @@ def ntlm_bind_with_cbt(conn, der: bytes | None) -> bool:
             ntlm_mod.NtlmClient = base
 
 
+class ReadOnlyError(RuntimeError):
+    pass
+
+
+def refuse_ldap_writes(conn) -> None:
+    """n8watch only reads. ldap3's own read_only refuses modify, delete and rename, but not add and not the extended
+    operations (e.g. password change) – those are refused here. StartTLS is the only extended operation left."""
+    ext = type(conn).__dict__.get("extended")
+
+    def refuse(*_a, **_k):
+        raise ReadOnlyError("n8watch never writes to Active Directory")
+
+    def extended(name, *a, **k):
+        if name != "1.3.6.1.4.1.1466.20037" or ext is None:
+            refuse()
+        return ext(conn, name, *a, **k)
+    conn.add = conn.modify = conn.delete = conn.modify_dn = refuse
+    conn.extended = extended
+
+
 def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
     user, pw = creds.get("AUDIT_USER", ""), creds.get("AUDIT_PASS", "")
     dc, dom = cfg["ad"].get("dc_ip"), cfg["ad"].get("domain", "")
@@ -1780,7 +1901,8 @@ def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
         port = 636 if mode == "ldaps" else 389
         srv = ldap3.Server(dc, port=port, use_ssl=mode == "ldaps", tls=tls, get_info=ldap3.DSA, connect_timeout=10)
         conn = ldap3.Connection(srv, user=f"{netbios}\\{user}", password=pw, authentication=ldap3.NTLM,
-                                auto_bind=False, receive_timeout=30)
+                                auto_bind=False, receive_timeout=30, read_only=True)
+        refuse_ldap_writes(conn)
         conn.open()                                   # LDAPS: TLS handshake, certificate + name verified here
         if mode == "starttls" and not conn.start_tls():
             raise RuntimeError(f"StartTLS failed: {conn.result.get('description')}")
@@ -1797,8 +1919,12 @@ def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
     def search(flt, attrs):
         """-> [{dn, attrs: {name: [text]}, raw: {name: text}}] like parse_nxc_query: raw LDAP values as text,
         so both clients feed the same evaluation (ldap3 without the schema would return untyped lists)."""
-        return ldap3_objects(conn.extend.standard.paged_search(base, flt, attributes=attrs, paged_size=500,
+        objs = ldap3_objects(conn.extend.standard.paged_search(base, flt, attributes=attrs, paged_size=500,
                                                                generator=True))
+        end = conn.result or {}                          # ldap3 ends the list without a word when the DC refuses a page
+        if end.get("result") != 0:
+            raise QueryRefused(f"the domain controller refused the query ({end.get('description') or 'no result code'})")
+        return objs
 
     def krbtgt_meta():
         objs = search(*LDAP_KRBTGT_META)
@@ -1809,9 +1935,18 @@ def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
                 + "\n".join(a_.get("msDS-ReplAttributeMetaData") or []))
 
     try:
-        res = {name: search(flt, attrs) for name, (flt, attrs) in LDAP_QUERIES.items()
-               if S.want(cfg, *QUERY_CHECKS[name])}
+        res, refused = {}, {}
+        for name, (flt, attrs) in LDAP_QUERIES.items():
+            if S.want(cfg, *QUERY_CHECKS[name]):
+                try:
+                    res[name] = search(flt, attrs)
+                except QueryRefused as e:
+                    if name not in OWN_RESULT:           # several checks read it: no result is better than a wrong one
+                        raise
+                    refused[name] = str(e)
+                    r.log(f"  ! LDAP query {name}: {e}")
         out = ldap_shape(r, cfg, creds, res, krbtgt_meta, via="ldap3")
+        out.update({OWN_RESULT[name]: {"error": why_} for name, why_ in refused.items()})
     except Exception as e:  # noqa: BLE001 – connection lost or unusable values: the other steps go on
         r.log(f"  ! LDAP queries not completed ({type(e).__name__}: {str(e)[:160]})")
         return {"error": f"LDAP queries not completed: {type(e).__name__}: {str(e)[:160]}", "transport": mode}
@@ -1828,6 +1963,12 @@ def ldap_collect(r: Runner, cfg: dict, creds: dict) -> dict | None:
     out["transport"] = mode if mode != "insecure" else "insecure (ad.ldap_insecure)"
     write_private((r.raw / "ldap.json"), json.dumps(out, indent=2, default=str))
     return out
+
+
+def sysvol_passwords(r: Runner, cfg: dict, creds: dict, ldap: dict | None) -> dict | None:
+    """NWATCH-055/056: passwords in GPOs and logon scripts (sysvol.py) – does not need the LDAP part of the step."""
+    return sysvol.collect(r, cfg, creds, lambda n: S.want(cfg, n), lambda raw: parse_xml_limited(raw, sysvol.MAX_FILE),
+                          (ldap or {}).get("gpo_names"))
 
 
 # ---------------------------------------------------------------------------

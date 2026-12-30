@@ -72,6 +72,12 @@ def compute(con, data_of, profile: str, period: str, mstatus: dict, today: datet
         less = sorted(offs[r["id"]] - offs[a["id"]]) if a else []
         more = sorted(offs[a["id"]] - offs[r["id"]]) if a else []
         r["sel"] = ", ".join([f"{x} off" for x in less] + [f"{x} on" for x in more])
+        # checks that came with a new version of n8watch: they can raise the score although nothing changed in the network
+        have = {i: {f["id"] for f in data_of(i).get("findings", [])} for i in ((a["id"], r["id"]) if a else ())}
+        fresh = sorted(have[r["id"]] - have[a["id"]]) if a and have[a["id"]] else []
+        if fresh:
+            r["sel"] = ", ".join(x for x in (f"{len(fresh)} new check{'s' if len(fresh) > 1 else ''} in n8watch: "
+                                             + (f"{fresh[0]} to {fresh[-1][-3:]}" if len(fresh) > 2 else ", ".join(fresh)), r["sel"]) if x)
     st_run: dict = {}                                 # a check that did not run says nothing: neither fixed nor better
     for row in con.execute("SELECT f.run_id, f.fid, f.status FROM findings f JOIN runs r ON r.id=f.run_id WHERE r.profile=?", (profile,)):
         st_run.setdefault(row["run_id"], {})[row["fid"]] = row["status"]

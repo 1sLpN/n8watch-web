@@ -56,7 +56,7 @@ def _scan(tmp: Path, cfg: dict, *argv, creds=True) -> tuple[int, dict | None, di
              (C, "nxc_supports"): lambda *x: True, (C, "sql_browser"): note("sql_browser", {}),
              (C.Runner, "run_each"): lambda self, name, cmd, hosts, **kw: calls.setdefault(name, " ".join(cmd)) and "",
              (C, "wpad_lookup"): note("wpad", {}), (C, "egress_smb"): note("egress", None),
-             (C, "creds_gate"): note("creds_gate", {"ok": True}), (C, "ldap_collect"): note("ldap", {"via": "x"}),
+             (C, "creds_gate"): note("creds_gate", {"ok": True}), (C, "ldap_collect"): note("ldap", {"via": "x"}), (C, "sysvol_passwords"): note("sysvol", None),
              (C, "certipy_collect"): note("certipy", {"vulns": {}}), (C, "mssql_epa"): note("mssql_epa", {"targets": [], "results": []}),
              (C, "web_versions"): note("web", {"asked": 0, "vcenter": [], "exchange": [], "iis": [], "failed": {}, "not_asked": [], "hidden": 0}),
              (C, "wsl_nat_mode"): lambda *x: "test", (N, "output_unprotected"): lambda c: False,
@@ -92,7 +92,7 @@ def run_all() -> int:
        "selection: every check of the catalogue has its steps and exactly one topic")
     allon = [f for f in known if f not in S.MANUAL]
     ok(S.steps(allon, full=True) == list(S.ORDER) == N.STEPS, "selection: all checks on – a full scan runs every step as before")
-    noad = S._ids("008 009 010 011 012 013 014 027 029 041 042 049 050 051")
+    noad = S._ids("008 009 010 011 012 013 014 027 029 041 042 049 050 051 055 056 057 058 059 060 061 062 063")
     st = S.steps([f for f in allon if f not in noad], full=True)
     ok("ldap" not in st and "certipy" not in st and "smb" in st,
        "selection: without the Active Directory checks ldap and certipy are not needed (NWATCH-038 works without them)")
@@ -127,7 +127,7 @@ def run_all() -> int:
            "selection: scripts and ports of switched-off checks are left out of the port scan")
         ok(all(F[x]["status"] == "NOT_CHECKED" and F[x].get("off") for x in off if x not in S.MANUAL)
            and "not here" in F["NWATCH-019"]["note"] and F["NWATCH-001"]["status"] == "OPEN" and not F["NWATCH-001"].get("off")
-           and len(d["selection"]["active"]) == 54 - 5 - 2 - len(off - S.MANUAL if isinstance(off, set) else set(off) - S.MANUAL),
+           and len(d["selection"]["active"]) == len(ids) - 5 - 2 - len(off - S.MANUAL if isinstance(off, set) else set(off) - S.MANUAL),
            "selection: a switched-off check is not checked with its reason, never fixed")
 
         rc, d, c = _scan(tmp, cfg, "--checks", "NWATCH-001", "NWATCH-019", "NWATCH-035", "--label", "Quick")
@@ -164,7 +164,7 @@ def run_all() -> int:
         o = {"src": "console", "reason": "<b>only legacy", "by": "op", "at": "2026-12-28T09:00:00"}
         before, after = full("OPEN"), full("NOT_CHECKED", off=o)
         h = report.render(after, {"findings": cat}, before, [after], cfg)
-        ok("Off, was open" in h and "48 of 54 checks active" in h and "1 open finding belongs to a switched-off check" in h
+        ok("Off, was open" in h and f"{len(ids) - 6} of {len(ids)} checks active" in h and "1 open finding belongs to a switched-off check" in h
            and "&lt;b&gt;only legacy" in h and "<b>only legacy" not in h and "−015" in h and "unchanged vs. previous run" in h,
            "report: active checks and reasons next to the score, switched off is neither fixed nor an improvement")
 

@@ -1,0 +1,50 @@
+{# Content of the large window (static/window.js): the tabs Overview and Affected. Title, tabs, Fix and History come from the
+   side panel, which is already on the page. #}
+{% from "macros.html" import evidence with context %}
+{% from "finding_parts.html" import offnote, rechecks, entry_mark with context %}
+{% macro row(a, i, go) %}<button type="button" data-{{ go }}="{{ i }}"{{ ' class="dim" title="' ~ a.seen ~ '"' if a.carried and a.seen }}><span class="n">{{ a.label }}</span>{% if a.new %}<span class="tagn">new</span>{% endif %}{% if a.mark %}<span class="tagm" title="{{ a.mark.kind }}">{{ '✓' if a.mark.kind == 'reviewed' else '⚑' }}</span>{% endif %}{% if a.carried %}<span class="tagm" aria-label="not seen">◌</span>{% endif %}<span class="a">{{ a.addr }}</span></button>{% endmacro %}
+<div id="winparts" data-n="{{ aff|length }}">
+<div data-actions>{% if recheck and ident.can('operate') %}<a class="wb" href="{{ recheck }}">↻ Re-check {{ 'via the domain controllers' if recheck_dom else 'affected hosts' }}</a>{% endif %}{% if ident.can('mark') and not f.off %}<a class="wb" href="/findings/{{ fid }}#mark">⚑ Mark</a>{% endif %}<a class="wb" href="/findings/{{ fid }}">Full page</a></div>
+
+<section data-pane="f">
+<div class="ov">
+  <p class="lead">{{ info.description or title }}</p>
+  {{ offnote(f) }}
+  <div class="ov-2">
+    <div><h3>Risk</h3><p>{{ info.risk or '–' }}</p></div>
+    <div><h3>Fix</h3><p>{{ info.fix or '–' }}</p>{% if mit %}<button type="button" class="w-link" data-go="m">Steps and check →</button>{% endif %}</div>
+  </div>
+  {% set top = trend|map(attribute='n_affected')|map('int')|max if trend else 0 %}
+  {% if trend|length > 1 and top %}
+  <div><h3>Affected over time</h3>
+  <div class="bars" role="img" aria-label="{% for t in trend %}{{ t.started|short }}: {{ t.n_affected or 0 }}{{ ', ' if not loop.last }}{% endfor %}">
+  {% for t in trend %}{% set ran = t.status in ('OPEN', 'REVIEW', 'RESOLVED', 'INFO') %}<div title="{{ t.started|dt }}: {{ (t.n_affected or 0) ~ ' affected' if ran else 'not checked' }}"><b>{{ t.n_affected or 0 if ran else '–' }}</b><i style="height:{{ (76 * (t.n_affected or 0) / top)|round(1) }}px"></i><span>{{ t.started|short }}</span></div>{% endfor %}
+  </div></div>{% endif %}
+  <dl class="facts">
+    {% if not f.off %}<div><dt>Rating</dt><dd>{% if checked %}{{ f.points }} points{% if f.calc %} <span class="muted">({{ f.calc }})</span>{% endif %}{% if window_net %} <span class="muted">for the whole network</span>{% endif %}{% else %}not checked, does not count{% endif %}</dd></div>{% endif %}
+    <div><dt>Last full run</dt><dd>{{ run.started|dt }}{% if base_status != f.status %} <span class="muted">({{ base_status|status|lower }})</span>{% endif %}</dd></div>
+    {% if f.method %}<div class="wide"><dt>How it was checked</dt><dd>{{ f.method }}{% if f.note and not f.off %} <span class="muted">Note: {{ f.note }}</span>{% endif %}</dd></div>{% endif %}
+    {% if rc %}<div class="all"><dt>Re-checks and unseen hosts</dt><dd>{{ rechecks(rc) }}</dd></div>{% endif %}
+  </dl>
+</div>
+<aside class="ov-r">
+  {% if aff %}<div class="ov-h"><h3>{{ aff|length }} affected</h3>{% if aff|length > 1 %}<button type="button" class="w-link" data-go="g">Show all →</button>{% endif %}</div>
+  <div class="el-l">{% for a in aff[:40] %}{{ row(a, loop.index0, 'show') }}{% endfor %}{% if aff|length > 40 %}<button type="button" data-go="g" class="rest">{{ aff|length - 40 }} more …</button>{% endif %}</div>
+  {% else %}<div class="ov-h"><h3>None affected</h3></div><p class="muted none">{{ 'No affected entries in the current state.' if f.status else 'Not part of this run.' }}</p>{% endif %}
+</aside>
+</section>
+
+<section data-pane="g">{% if aff %}
+{% if shared %}<div class="same"><b>Same for all {{ aff|length }}:</b> {{ shared }}</div>{% endif %}
+<div class="md">
+<div class="el"><div class="el-h">{% if aff|length > 5 %}<input type="search" data-q placeholder="Filter by name or IP…" aria-label="Filter affected">{% endif %}{% if ips|length > 1 %}<button type="button" class="w-link" data-ips="{{ ips|join(' ') }}">Copy {{ ips|length }} IPs</button>{% endif %}</div>
+<div class="el-l">{% for a in aff %}{{ row(a, loop.index0, 'pick') }}{% endfor %}</div></div>
+<div class="ed" tabindex="-1">{% for a in aff %}<article data-ev="{{ loop.index0 }}" data-entry="{{ a.entry }}" hidden>
+  {% set key = a.host if a.device.startswith('x:') else a.device %}{% set full = a.name if a.device.startswith('x:') else a.label %}
+  <h3>{% if key %}<a href="/devices/{{ key|key }}">{{ full }}</a>{% else %}{{ full }}{% endif %}</h3>
+  <div class="muted w-d">{{ [a.addr, a.os, a.seen, 'new']|select|list|join(' · ') if a.new else [a.addr, a.os, a.seen]|select|list|join(' · ') }}{% if a.mark %} {{ entry_mark(a, mark_entries) }}{% endif %}</div>
+  {% if a.reason and not shared %}<p class="reason">{{ a.reason }}</p>{% endif %}
+  {% if a.ev %}{{ evidence(a.ev) }}{% else %}<p class="muted">No evidence was recorded for this entry.</p>{% endif %}</article>{% endfor %}</div>
+</div>
+{% else %}<p class="muted">{{ 'No affected entries in the current state.' if f.status else 'Not part of this run.' }}</p>{% endif %}</section>
+</div>

@@ -43,6 +43,9 @@ ad:
   # ldap_insecure: false                    # only for tests: unprotected LDAP (warning in log and result)
   stale_computer_days: 90     # do not report EoL computer accounts without a logon for X days
   krbtgt_max_age_days: 180
+  # admin_inactive_days: 90            # admin accounts without a logon for X days (NWATCH-061)
+  # admin_password_max_age_days: 365   # … or with a password older than X days
+  # min_password_length: 12            # expected minimum length in the domain password policy (NWATCH-062)
 
 # --- Schedule (systemd OnCalendar syntax) --------------------------------
 schedule:

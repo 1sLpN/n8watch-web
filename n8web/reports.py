@@ -35,6 +35,7 @@ import stat
 import time
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from . import m365
 
@@ -51,6 +52,9 @@ TIMEOUT = 20                       # seconds for one read or write
 TOTAL = 60                         # seconds for one e-mail, however slowly the mail server answers
 MAX_PER_DAY = 100                  # e-mails in 24 hours; counted in the worker, the database cannot change it
 _SENT: list[float] = []
+LOGO = Path(__file__).parent / "static" / "mail-logo.png"
+HEAD = LOGO.with_name("mail-head.png")  # head of the e-mail
+LOGO_ID = "n8watch-logo"               # part of the e-mail itself: nothing is loaded from the network when it is opened
 _DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"
 _ADDR = re.compile(rf"[A-Za-z0-9_%+=~-]+(?:\.[A-Za-z0-9_%+=~-]+)*@({_DOMAIN})", re.I | re.A)
 _GUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I | re.A)
@@ -281,9 +285,10 @@ def compose(d: dict, conf: dict, to: list[str], html: str, link: str, attach: bo
     msg["Date"] = format_datetime(datetime.now().astimezone())
     msg["Message-ID"] = make_msgid(domain=conf["from"].rsplit("@", 1)[1])
     msg["Auto-Submitted"] = "auto-generated"
-    ctx = {"d": d, "link": link, "attach": attach, "test": test}
+    ctx = {"d": d, "link": link, "attach": attach, "test": test, "logo": f"cid:{LOGO_ID}"}
     msg.set_content(env.get_template("mail.txt").render(**ctx))
     msg.add_alternative(env.get_template("mail.html").render(**ctx), subtype="html")
+    msg.get_payload()[1].add_related(HEAD.read_bytes(), "image", "png", cid=f"<{LOGO_ID}>", filename=HEAD.name, disposition="inline")
     if attach:
         name = re.sub(r"[^A-Za-z0-9]+", "-", d["name"]).strip("-").lower() or "report"
         msg.add_attachment(html.encode("utf-8"), maintype="text", subtype="html", filename=f"n8watch-{name}-{d['date']}.html")

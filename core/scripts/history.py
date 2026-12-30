@@ -79,7 +79,7 @@ def build(runs: list, maxruns: int = 8) -> dict:
                     seq += st if st in "OPI" else "O"
                 elif not k.startswith("x:") and k not in seen[i]:
                     seq += "N"
-                elif (not changes.ad_checked(runs[i], fid) if k.startswith("x:") else
+                elif (not changes.entry_checked(runs[i], fid, k) if k.startswith("x:") else
                       per["chk"][i] is not None and not ips_of[i].get(k, set()) <= per["chk"][i]):
                     seq += "X"                          # the check did not cover this device in that run
                 else:

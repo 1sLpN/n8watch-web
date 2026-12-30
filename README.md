@@ -58,20 +58,30 @@ Configuration, results, database, accounts and sign-in stay as they are; the wiz
 
 1. **Wait until no scan is running** – page *Scans*: *Queue* empty and no "running" under *Scheduled*. A scan that runs
    during the update can end half old, half new, and a running console job is marked as failed.
-2. **Get the new release, check it and unpack it into a new folder:**
+   Recommended: **take a snapshot of the VM now.** The rollback of the wizard restores only the program folders, not the
+   database, which a new version may have changed.
+2. **Download the latest release from GitHub, check it and unpack it into a new folder:**
 
    ```bash
+   cd ~
+   curl -fLO https://github.com/1sLpN/n8watch-web/releases/latest/download/n8watch-web.zip
+   curl -fLO https://github.com/1sLpN/n8watch-web/releases/latest/download/n8watch-web.zip.SHA256SUMS
    grep ' n8watch-web.zip$' n8watch-web.zip.SHA256SUMS | sha256sum -c      # must print: n8watch-web.zip: OK
    rm -rf ~/tools/n8watch-web-new && mkdir -p ~/tools/n8watch-web-new
    unzip -q n8watch-web.zip -d ~/tools/n8watch-web-new && cd ~/tools/n8watch-web-new/n8watch-web
    ```
 
+   No access to GitHub from the scanner? Download both files on another computer from the
+   [latest release](https://github.com/1sLpN/n8watch-web/releases/latest), copy them to the home folder (`scp`) and leave out the
+   two `curl` lines.
+
 3. **Run the wizard from that folder:** `sudo ./setup.sh` → *Update to this release / roll back* → *update the
    installation to this release*. It always installs the release of the folder it was started from.
 4. **Check:** `systemctl is-active n8web-worker n8web-web apache2` (three times `active`; *Scanner only*: nothing to check), then reload the console
-   (Ctrl+F5). The footer shows the installed version; the header of the wizard shows the version of its release folder.
+   (Ctrl+F5). The footer shows the installed version and build; the header of the wizard shows the version of its release folder.
 
-Something wrong? The same menu → *roll back to a backup* restores the previous version.
+Something wrong? The same menu → *roll back to a backup* restores the program folders of the previous version. To get the database back
+as well, return to the VM snapshot; scans and marks made since then are lost.
 
 **Status and removal:** `sudo ./setup.sh` → *Status & checks*; remove everything with `sudo ./uninstall.sh` (archives
 the data first, `--dry-run` shows what it would do).
@@ -91,6 +101,10 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 **Current state** – the latest result per device and check: exposure score, groups, coverage, every check as a tile.
 
 <p align="center"><img src="docs/screenshots/state.png" alt="Current state: exposure score, groups and check tiles" width="100%"></p>
+
+**Large window** – a finding at a glance: risk, fix, number of affected entries over time; more tabs for the affected entries with evidence, the fix step by step and the history. Opens with *open large* in the side panel or a double click on the finding.
+
+<p align="center"><img src="docs/screenshots/window.png" alt="Large window of a finding: risk, fix, affected entries over time" width="100%"></p>
 
 **Hosts** – open findings per host as a list or as tiles grouped by network, OS or severity; filters for open, critical, clean, new, re-checked, not seen and removed hosts; several hosts can be removed at once.
 
@@ -119,7 +133,7 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 
 <p align="center"><img src="docs/screenshots/findings.png" alt="Finding list with status, Δ and points" width="100%"></p>
 
-**Finding page** – every affected device with evidence, marks, fix and trend
+**Finding page** – every affected device with evidence (tool output or directory value, command, time), marks, fix and trend
 
 <p align="center"><img src="docs/screenshots/finding.png" alt="Finding page with affected devices, mark, fix and trend" width="100%"></p>
 
@@ -149,11 +163,11 @@ All screenshots show demo data from the self-test (`tools/make-demo.py`) – inv
 
 | Page | Content |
 |---|---|
-| **Current state** (start page) | The current state of the network, rendered by n8watch's own report code, so it looks exactly like the HTML report. Base is the latest full run; every re-check after it (`n8watch run --target … --only …`) is applied per device and check: a host that was re-checked and is fixed shows as fixed right away, the score follows. Tiles and table rows carry a ↻ marker with time and result of the re-check, and the comparison shows "Full run" vs. "Current" |
+| **Current state** (start page) | The current state of the network, rendered by n8watch's own report code, so it looks exactly like the HTML report. Base is the latest full run; every re-check after it (`n8watch run --target … --only …`) is applied per device and check: a host that was re-checked and is fixed shows as fixed right away, the score follows. Tiles and table rows carry a ↻ marker with time and result of the re-check, and the comparison shows "Full run" vs. "Current". A click on a finding opens the side panel; *open large* or a double click opens the large window with the tabs Overview, Affected (the entries with their evidence), Fix and History (← → next finding, ↑ ↓ next entry, Esc back to the panel). Its address can be passed on |
 | **Runs & trend** | 12 key figures with sparklines for 4 weeks / 8 weeks / 6 months / all (exposure, open findings, affected entries, fixed, newly affected, mean time to fix, coverage, devices, new devices, open again, accepted risks, runs without problems), exposure score per run and group, affected entries per run, fixed vs. new, biggest improvements / regressions / longest open, run table incl. re-checks |
 | Report per run | `/report/<run>` – any imported run as the n8watch report |
-| Finding list | All checks of a run with status filter and Δ; the detail page shows devices with evidence, description, fix, trend and history |
-| **Hosts** | Current state per host (incl. re-checks) as tiles or list, grouped by network / OS / worst severity, filters (open, review only, clean, new, re-checked, not seen), side panel per host. The host page shows its findings as tiles like the report grid; a tile opens a panel with the tabs Finding (entry and evidence on this host, comparison), Other hosts, Fix, History and Mark |
+| Finding list | All checks of a run with status filter and Δ, sortable by a click on a heading; the detail page shows devices with evidence, description, fix, trend and history |
+| **Hosts** | Current state per host (incl. re-checks) as tiles or list (sortable by a click on a heading), grouped by network / OS / worst severity, filters (open, review only, clean, new, re-checked, not seen), side panel per host. The host page shows its findings as tiles like the report grid; a tile opens a panel with the tabs Finding (entry and evidence on this host, comparison), Other hosts, Fix, History and Mark |
 | **Active checks** | Which checks run at all (see [below](#active-checks-and-scan-profiles)) |
 | **Scan profiles** | Named selections of checks with targets and schedule |
 | Fixes | Mitigation catalogue with planning status and the state of the linked findings |
@@ -170,7 +184,7 @@ every change goes to the audit log.
 - A switched-off check **does not run anywhere** – not in the full scan, not in a re-check, not in a profile, not on the
   command line. Scan steps and queries that no active check needs are left out, so the scan gets shorter. Without any
   check that needs Active Directory, the audit account does not sign in at all.
-- It counts no points, but it is **never shown as fixed**: score, report and finding list always say "46 of 54 checks
+- It counts no points, but it is **never shown as fixed**: score, report and finding list always say "55 of 63 checks
   active", who switched off what and why, and "Off, was open" for findings that were open before. The trend shows a
   dashed line where the selection changed, because values before and after are not directly comparable.
 - Two checks are off by default because they need care (NWATCH-043, NWATCH-044); switching them on asks for a
@@ -223,6 +237,9 @@ after its last finished scan; if none ran for 7 days, the report says so on top.
 On a host page (tab **Mark** of a finding) or a finding page you can mark
 - this finding on this host, this finding on all hosts, or all findings of a host,
 - as **Reviewed** (false positive / not exploitable – the entry counts 0 points) or **Accepted risk** (still counted, shown as accepted, needs an expiry of at most `max_accept_days`, default 365).
+
+Entries without a device (accounts, files in SYSVOL) are marked on the finding page: *Choose entries*. The mark of a script
+line follows the file and the masked line; if the command changes, the entry shows up again. A new password alone is not visible.
 
 A reason is required. When an acceptance expires, the entry counts as open again and shows up under *Audit › Needs attention*. Marks can be revoked; a new mark for the same scope replaces the old one. Marks are stored next to the runs and survive every import.
 

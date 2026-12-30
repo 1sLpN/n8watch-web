@@ -1,5 +1,6 @@
 {% macro pill(st) %}<span class="pill {{ st or '' }}">{{ st|status }}</span>{% endmacro %}
 {% macro cells(seq, runs) %}<span class="cells">{% for c in seq %}<span class="cell {{ CELL[c][0] }}" title="{{ runs[loop.index0] if runs|length > loop.index0 else '' }}: {{ CELL[c][1] }}"></span>{% endfor %}</span>{% endmacro %}
+{% macro names(xs, n=6) %}{{ xs[:n]|join(', ') }}{% if xs|length > n %} <details class="more"><summary>+{{ xs|length - n }} more</summary>{{ xs[n:]|join(', ') }}</details>{% endif %}{% endmacro %}
 {% macro legend() %}<div class="legend">{% for k in ['O','P','I','B','N','X'] %}<span><span class="cell {{ CELL[k][0] }}"></span>{{ CELL[k][1] }}</span>{% endfor %}</div>{% endmacro %}
 {% macro delta(cur, prev) %}{% if prev is not none %}{% set d = cur - prev %}{% if d > 0 %}<span class="up">+{{ d }}</span>{% elif d < 0 %}<span class="down">{{ d }}</span>{% else %}<span class="muted">±0</span>{% endif %}{% endif %}{% endmacro %}
 {% macro compare(ch, prev) %}
@@ -20,9 +21,9 @@
 {% for r in real %}
 <tr><th scope="row"><a href="/findings/{{ r.id }}" class="mono">{{ r.id }}</a><div class="why">{{ titles.get(r.id, '') }}</div></th>
 <td>{{ r.p|status }} → {{ pill(r.s) }}</td>
-<td>{% if r.added %}<div><span class="up">+ newly affected:</span> {{ r.added|join(', ') }}</div>{% endif %}
-{% if r.fix %}<div><span class="down">− fixed:</span> {{ r.fix|join(', ') }}</div>{% endif %}
-{% if r.newdev %}<div class="muted">new devices: {{ r.newdev|join(', ') }}</div>{% endif %}</td></tr>
+<td>{% if r.added %}<div><span class="up">+ newly affected:</span> {{ names(r.added) }}</div>{% endif %}
+{% if r.fix %}<div><span class="down">− fixed:</span> {{ names(r.fix) }}</div>{% endif %}
+{% if r.newdev %}<div class="muted">new devices: {{ names(r.newdev) }}</div>{% endif %}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% endif %}
@@ -47,17 +48,17 @@
   <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn primary">Save mark</button></div>
 </form>
 {% endmacro %}
-{% macro markhosts(fid, hosts, back, csrf, max_days, today) %}
-<form method="post" action="/marks" class="markform mh" data-markhosts>
+{% macro markhosts(fid, hosts, back, csrf, max_days, today, entries=False) %}{% set one, many = ('entry', 'entries') if entries else ('host', 'hosts') %}
+<form method="post" action="/marks" class="markform mh" data-markhosts data-one="{{ one }}" data-many="{{ many }}">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="fid" value="{{ fid }}">
   <fieldset><legend class="fl">Applies to</legend>
-    <div class="seg2"><label><input type="radio" name="scope" value="all" checked> All hosts, also later ones</label><label><input type="radio" name="scope" value="hosts"> Choose hosts</label></div>
+    <div class="seg2"><label><input type="radio" name="scope" value="all" checked> All {{ many }}, also later ones</label><label><input type="radio" name="scope" value="hosts"> Choose {{ many }}</label></div>
   </fieldset>
   <div class="mh-pick" data-mh-pick>
-    <input type="search" class="mh-q" data-mh-q placeholder="Search name, IP or OS …" aria-label="Search hosts">
-    <div class="mh-bar"><span data-mh-count>{{ hosts|length }} hosts</span><span><button type="button" class="link" data-mh-all>Select shown</button><button type="button" class="link muted" data-mh-none>Clear</button></span></div>
+    <input type="search" class="mh-q" data-mh-q placeholder="{{ 'Search …' if entries else 'Search name, IP or OS …' }}" aria-label="Search {{ many }}">
+    <div class="mh-bar"><span data-mh-count>{{ hosts|length }} {{ many }}</span><span><button type="button" class="link" data-mh-all>Select shown</button><button type="button" class="link muted" data-mh-none>Clear</button></span></div>
     <div class="mh-list">
-    {% for h in hosts %}<label class="mh-row" data-text="{{ h.label|lower }} {{ h.ip }} {{ h.os|lower }}"><input type="checkbox" name="device" value="{{ h.key }}"><span class="mh-n"><b>{{ h.label }}</b><small>{{ h.os or '–' }}</small></span><span class="mh-ip">{{ h.ip }}</span></label>
+    {% for h in hosts %}<label class="mh-row" data-text="{{ h.label|lower }} {{ h.ip }} {{ h.os|lower }}"><input type="checkbox" name="device" value="{{ h.key }}"><span class="mh-n"><b>{{ h.label }}</b>{% if not entries %}<small>{{ h.os or '–' }}</small>{% endif %}</span><span class="mh-ip">{{ h.ip }}</span></label>
     {% endfor %}</div>
     <div class="mh-chips" data-mh-chips></div>
   </div>
@@ -88,4 +89,16 @@
 </div>
 {% else %}<div class="muted small">{{ empty }}</div>
 {% endfor %}
+{% endmacro %}
+
+{# evidence of one entry (core/scripts/evidence.py): what was asked, what came back, how to check it again #}
+{% macro evidence(ev) %}
+<div class="ev">
+<div class="evh"><b>{{ ev.src }}</b><span class="muted">{% if ev.at %}{{ ev.at|dt }}{% if ev.end and ev.end|dt != ev.at|dt %} – {{ ev.end|dt('%H:%M' if ev.end[:10] == ev.at[:10] else '%d %b %Y, %H:%M') }}{% endif %}{% else %}run of {{ ev.run|dt }}, command and time not recorded{% endif %}</span><button type="button" class="btn small" data-copy>Copy</button></div>
+<pre class="cmd">{% if ev.cmd %}<span class="muted">$ {{ ev.cmd }}</span>
+{% endif %}{% for row in ev.rows %}{% for text, hit in row %}{% if hit %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}{{ '\n' if not loop.last }}{% endfor %}</pre>
+{% if ev.more %}<div class="muted small">Only the first {{ ev.rows|length }} lines are shown.</div>{% endif %}
+{% if ev.again %}<div><div class="fl">Check it yourself</div><pre class="cmd">{{ ev.again }}</pre></div>{% endif %}
+{% if ev.note %}<div class="muted small">{{ ev.note }}</div>{% endif %}
+</div>
 {% endmacro %}

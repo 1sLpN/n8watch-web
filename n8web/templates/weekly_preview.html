@@ -7,7 +7,7 @@
 <div class="row">
 <section class="card" style="flex:1 1 360px;min-width:0"><h2>E-mail</h2>
 <div class="small muted mono" style="overflow-wrap:anywhere">To: {{ s.recipients|join(', ') or 'no recipient yet' }}<br>Subject: {{ subject }}</div>
-<div style="background:#fff;border-radius:8px;padding:18px 20px">{{ mail_html }}</div></section>
+<div style="border-radius:12px;overflow:hidden">{{ mail_html }}</div></section>
 <section class="card" style="flex:2 1 520px;min-width:0"><h2>Full report</h2><div class="small muted">{{ 'Attached to the e-mail and kept in the archive.' if s.attach else 'Kept in the archive. The link in the e-mail opens it after signing in.' }}</div>
 {% include "weekly_body.html" %}</section>
 </div>

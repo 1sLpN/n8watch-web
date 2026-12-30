@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timezone
 
 import selection
+import sysvol
 
 WEAK_SSH = {"diffie-hellman-group1-sha1", "diffie-hellman-group-exchange-sha1", "ssh-dss",
             "3des-cbc", "arcfour", "arcfour128", "arcfour256", "blowfish-cbc", "cast128-cbc",
@@ -201,6 +202,140 @@ def _ntlmv1_dcs(n: dict | None) -> dict:
     st = "OPEN" if opn else ("REVIEW" if rev else "RESOLVED")
     return _f("NWATCH-051", st, opn + rev, note=" · ".join(notes + ["values set locally in the registry of a DC are not visible"]),
               method="LDAP (DCs, GPO links) + GptTmpl.inf from SYSVOL (smbclient, read only)")
+
+
+SYSVOL_METHOD = "SYSVOL and NETLOGON of the DC over SMB, read only and only in memory – passwords are never decrypted, shown or stored"
+
+
+def _sysvol_passwords(s: dict | None, why: str) -> list[dict]:
+    """NWATCH-055 (cpassword in GPOs) and NWATCH-056 (scripts). Entries start with "SYSVOL: " – changes.py compares them
+    without the last bracket (line, date). A file nobody could read is no all-clear: review."""
+    if not s or s.get("error"):
+        st = "NOT_CHECKED" if not s or s.get("not_checked") else "ERROR"
+        return [_f(f, st, note=(s or {}).get("error") or why) for f in ("NWATCH-055", "NWATCH-056")]
+
+    def meta(*x):
+        return f" ({', '.join(t for t in x if t)})" if any(x) else ""
+
+    def dated(x):
+        return f"changed {x['changed']}" if x.get("changed") else ""
+    gpp = [f"SYSVOL: {x['path']}{' – GPO ' + x['gpo'] if x.get('gpo') else ''}: account {x['account'] or '?'}{meta(dated(x))}"
+           for x in s.get("gpp") or []]
+    hits = sorted(s.get("scripts") or [], key=lambda x: (not x["sure"], x["path"].lower(), x["line"]))
+    scr = [f"SYSVOL: {x['path']}: {x['text']}"
+           + meta(f"line {x['line']}", "almost certain" if x["sure"] else "possible",
+                  f"account {x['account']}" if x.get("account") else "", f"GPO {x['gpo'].replace('(', '[').replace(')', ']')}" if x.get("gpo") else "", dated(x))
+           for x in hits]
+    out = []
+    for fid, kind, aff, clean in (("NWATCH-055", "gpp", gpp, "no saved passwords in Group Policy Preferences"),
+                                  ("NWATCH-056", "scripts", scr, "no suspicious lines – the search does not recognise every "
+                                   "password, e.g. encoded or composed ones")):
+        notes = [f"{s.get('files', 0)} files read"]
+        if kind == "scripts" and aff:
+            sure = sum(1 for x in hits if x["sure"])
+            notes.append(f"{sure} almost certain, {len(hits) - sure} possible – nothing was tried out, please look at each")
+        elif not aff:
+            notes.append(clean)
+        unread = [f"SYSVOL: {x['path']} – not readable for the audit account" for x in s.get("unreadable") or [] if x["check"] == kind]
+        unread += [f"SYSVOL: {x['path']} – not read, larger than {sysvol.MAX_FILE // 1024 // 1024} MB" for x in s.get("large") or [] if x["check"] == kind]
+        if kind == "scripts" and s.get("elsewhere"):
+            e_ = s["elsewhere"]
+            notes.append(f"scripts on other servers are called but not read ({len(e_)}): {', '.join(e_[:5])}{' …' if len(e_) > 5 else ''}")
+        if not s.get("complete", True):
+            unread.append("SYSVOL: search not finished")
+            notes.append(f"not everything was read ({s.get('why')})")
+        st = ("OPEN" if kind == "gpp" else "REVIEW") if aff else ("REVIEW" if unread else "RESOLVED")
+        out.append(_f(fid, st, aff + unread, note=" · ".join(notes), method=SYSVOL_METHOD))
+    return out
+
+
+def _age(iso: str | None) -> int | None:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).days if iso else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _ad_accounts(ldap: dict, cfg: dict) -> list[dict]:
+    """NWATCH-057 to 063 from the LDAP part of the result."""
+    F, ad = [], cfg.get("ad") or {}
+
+    def part(fid, v):
+        """True if the data is there; otherwise the finding is added as not checked / error."""
+        if v is None or (isinstance(v, dict) and v.get("error")):
+            v = v or {"error": "not part of this result", "not_checked": True}
+            F.append(_f(fid, "NOT_CHECKED" if v.get("not_checked") else "ERROR", note=v["error"]))
+            return False
+        return True
+    v = ldap.get("asrep")
+    if part("NWATCH-057", v):
+        F.append(_f("NWATCH-057", "OPEN" if v else "RESOLVED", [f"AD: {u}" for u in v],
+                    note="enabled accounts only – no ticket was requested", method="LDAP DONT_REQ_PREAUTH (query only)"))
+    v = ldap.get("weak_flags")
+    if part("NWATCH-058", v):
+        F.append(_f("NWATCH-058", "OPEN" if v else "RESOLVED", [f"AD: {x['user']} ({', '.join(x['flags'])})" for x in v],
+                    note="enabled users and computers", method="LDAP userAccountControl"))
+    v = ldap.get("text_passwords")
+    if part("NWATCH-059", v):
+        aff = [f"AD: {x['user']} (possible password in {', '.join(x['fields'])})" for x in v["accounts"]]
+        F.append(_f("NWATCH-059", "REVIEW" if aff else "RESOLVED", aff,
+                    note=f"{v['searched']} accounts with a text searched · the text itself is neither shown nor stored, look at it in AD",
+                    method="LDAP description, info and comment of enabled users and computers"))
+    v = ldap.get("laps")
+    if part("NWATCH-060", v):
+        days = int(ad.get("stale_computer_days", 90))
+        act = [c for c in v["computers"] if (_age(c.get("lastlogon")) or 0) <= days]
+        miss = [c for c in act if not c["laps"]]
+        opn = [f"AD: {c['name']} ({c['os'] or 'Windows'}, no LAPS)" for c in miss if not c["hybrid"]]
+        rev = [f"AD: {c['name']} ({c['os'] or 'Windows'}, no LAPS in AD, hybrid joined: check Entra ID)" for c in miss if c["hybrid"]]
+        note = f"{len(act) - len(miss)} of {len(act)} Windows computers with LAPS in AD"
+        if len(act) < len(v["computers"]):
+            note += f" · {len(v['computers']) - len(act)} without a logon for >{days} days left out"
+        if rev:
+            note += f" · {len(rev)} hybrid joined: LAPS may keep the password in Entra ID, which is not visible in AD"
+        F.append(_f("NWATCH-060", "OPEN" if opn else "REVIEW" if rev else "RESOLVED" if act else "NOT_CHECKED", opn + rev,
+                    note=note if act else "no active Windows computer accounts found", method="LDAP: expiry date of the LAPS password (old and new LAPS) – the password is never read"))
+    t = ldap.get("tier0")
+    if t is not None and not t.get("error") and any("pwdlastset" not in a for a in t.get("accounts") or []):
+        t = None                                        # result of an older version
+    if part("NWATCH-061", t):
+        idle, old = int(ad.get("admin_inactive_days", 90)), int(ad.get("admin_password_max_age_days", 365))
+        aff = []
+        for a in t.get("accounts") or []:
+            why, ll, pw = [], _age(a.get("lastlogon")), _age(a.get("pwdlastset"))
+            if ll is not None and ll > idle:
+                why.append(f"last logon {a['lastlogon'][:10]}")
+            elif ll is None and (_age(a.get("created")) or 0) > idle:
+                why.append("never logged on")
+            if pw is not None and pw > old:
+                why.append(f"password of {a['pwdlastset'][:10]}")
+            if why:
+                aff.append(f"AD: {a['user']} ({', '.join(why)})")
+        F.append(_f("NWATCH-061", "OPEN" if aff else "RESOLVED", aff,
+                    note=f"{len(t.get('accounts') or [])} active Tier-0 account(s) · limits: {idle} days without a logon, password older "
+                         f"than {old} days · the last logon in AD can be up to 14 days behind",
+                    method="LDAP lastLogonTimestamp, pwdLastSet of enabled Domain/Enterprise/Schema Admins and Administrators"))
+    v = ldap.get("pw_policy")
+    if part("NWATCH-062", v):
+        need, aff = int(ad.get("min_password_length", 12)), []
+        ln, pr = v.get("min_length"), v.get("properties")
+        if ln is not None and ln < need:
+            aff.append(f"minimum password length {ln}, at least {need} expected")
+        if pr is not None and pr & 16:
+            aff.append("passwords are stored with reversible encryption")
+        note = [f"length {ln}, history {v.get('history')}, complexity "
+                f"{'?' if pr is None else 'on' if pr & 1 else 'off'}",
+                "fine-grained password policies are not visible for the audit account and can differ"]
+        F.append(_f("NWATCH-062", "OPEN" if aff else "RESOLVED" if ln is not None else "ERROR", aff,
+                    note=" · ".join(note), method="LDAP domain object (Default Domain Policy as applied)"))
+    if part("NWATCH-063", v):                                   # on its own: a separate decision (guessing against locking out on purpose)
+        lock = v.get("lockout")
+        F.append(_f("NWATCH-063", "ERROR" if lock is None else "RESOLVED" if lock else "OPEN",
+                    ["no account lockout after wrong passwords"] if lock == 0 else [],
+                    note=("lockout threshold not readable" if lock is None else f"lockout after {lock or 'no'} attempts")
+                    + " · fine-grained password policies are not visible for the audit account and can differ",
+                    method="LDAP lockoutThreshold of the domain object (Default Domain Policy as applied)"))
+    return F
 
 
 # --- Known exploited versions (NWATCH-052/053/054) ---------------------------------------------------------------
@@ -680,10 +815,14 @@ def evaluate(d: dict, cfg: dict) -> list[dict]:
                     method="LDAP TRUSTED_FOR_DELEGATION (without DCs)"))
         F.append(_tier0_protected(ldap.get("tier0")))
         F.append(_ntlmv1_dcs(ldap.get("ntlmv1")))
+        F += _ad_accounts(ldap, cfg)
     else:
         reason = (ldap or {}).get("error") or dc_why
-        for fid in ("NWATCH-011", "NWATCH-012", "NWATCH-013", "NWATCH-014", "NWATCH-050", "NWATCH-051"):
+        for fid in ("NWATCH-011", "NWATCH-012", "NWATCH-013", "NWATCH-014", "NWATCH-050", "NWATCH-051",
+                    "NWATCH-057", "NWATCH-058", "NWATCH-059", "NWATCH-060", "NWATCH-061", "NWATCH-062",
+                    "NWATCH-063"):
             F.append(_f(fid, "NOT_CHECKED" if not ldap else "ERROR", note=reason))
+    F += _sysvol_passwords(d.get("sysvol"), dc_why)
 
     # --- cleartext/remote access services-----------------------------------------
     F.append(_port_check(d, "NWATCH-015", ["23/tcp"], "Telnet"))

@@ -155,7 +155,7 @@ def main() -> int:
     cl = TestClient(create_app(cfg), raise_server_exceptions=False)
     rid = last.parent.name
     urls = ["/", "/trend", "/trend?p=4w", "/trend?p=all", f"/report/{rid}", "/report/20261214-145800_test", f"/runs/{rid}", "/findings", f"/findings?run={rid}", "/findings/NWATCH-001",
-            "/findings/NWATCH-024", "/devices", "/devices?f=all&g=os&v=list", "/devices?f=rc&sel=n%3AFS-OLD",
+            "/findings/NWATCH-024", "/findings/NWATCH-024/window", "/devices", "/devices?f=all&g=os&v=list", "/devices?f=rc&sel=n%3AFS-OLD",
             "/devices?g=sev&q=smb", "/devices/n%3APC-0107", "/devices/ip%3A10.80.0.77", "/devices/n%3APC-0123?f=NWATCH-001&tab=others",
             "/devices/n%3APC-0123?f=NWATCH-001&tab=fix", "/devices/n%3APC-0123?f=NWATCH-001&tab=history",
             "/devices/n%3APC-0123?all=1", "/fixes", "/api/runs"]
@@ -172,10 +172,49 @@ def main() -> int:
           "report pages: inline scripts only with a per-request nonce")
     check("1 fixed (FS-OLD)" in now.text and "1 fixed (PC-0122)" in now.text and "State as of" in now.text,
           "Now: re-check closes NWATCH-002 on FS-OLD and NWATCH-001 on PC-0122 (one line per re-check run)")
+    w1, p1 = cl.get("/findings/NWATCH-001/window"), cl.get("/findings/NWATCH-001").text
+    n_win = int(w1.text.split('id="winparts" data-n="')[1].split('"')[0])
+    check(w1.status_code == 200 and f"Affected ({n_win})" in p1 and w1.text.count("data-pick=") == w1.text.count("<article data-ev=") == n_win and "<script" not in w1.text
+          and all(f'data-pane="{x}"' in w1.text for x in "fg"), f"large window: the same {n_win} entries as on the page of the finding")
+    ab_ = w1.text.split('<p class="lead">')[1].split("</p>")[0]
+    check(ab_ and ab_ in p1 and w1.text.count("<pre class=\"cmd\">") == p1.count("<pre class=\"cmd\">"), "large window: description and evidence are those of the page")
+    wn = cl.get("/findings/NWATCH-001/window?net=10.72.0.0/24").text
+    check("CL-0815" in wn and "PC-0123" not in wn.split('data-pane="g"')[1] and cl.get("/findings/NWATCH-001/window?net=x").status_code == 400
+          and cl.get("/findings/NOPE/window").status_code == 404, "large window: only the networks of the view, bad input refused")
+    check("/static/window.js" in now.text and "/static/window.css" in now.text and "/static/window.js" not in cl.get(f"/report/{rid}").text
+          and all(cl.get(f"/static/window.{x}").status_code == 200 for x in ("js", "css")), "large window: in the current state, not in the report of a run")
+    check("function miti(mid)" in now.text and "sv,miti,mitiHtml," in now.text and "panel.miti(" in cl.get("/static/window.js").text,
+          "large window: the fix comes from the same parts as in the side panel")
+    w38, p38 = (cl.get(f"/findings/NWATCH-038{x}").text for x in ("/window", ""))
+    check(w38.count('<span class="n">pc-old.corp.local</span>') == 2 and "<h3>pc-old.corp.local</h3>" in w38 and "pc-old.corp.local (" not in w38.split("<article")[0]
+          and "Same for all" not in w38 and w1.text.count("Same for all") == 1, "large window: name and reason of an entry apart, a reason all share stands once")
+    from concurrent.futures import ThreadPoolExecutor
+    many = ["/findings/NWATCH-001/window", "/findings", "/", "/devices", "/findings/NWATCH-002/window"] * 12
+    with ThreadPoolExecutor(12) as ex:                       # e.g. several tabs that load together
+        codes = list(ex.map(lambda u: cl.get(u).status_code, many))
+    check(set(codes) == {200}, f"many pages at the same moment: every one loads ({sorted(set(codes))})")
     lst_ = cl.get("/devices?f=all&v=list").text
     til_ = cl.get("/devices?f=all&v=tiles").text
     check('name="g" data-autosubmit' not in lst_ and 'name="g" data-autosubmit' in til_,
           "hosts: the group choice shows only in the tile view, where it has an effect")
+    # ---- sorting by a click on a heading: app.js sorts, the pages give the values
+    import re as _re
+    def _cells(html, col):
+        """data-s of one column (counted without the tick column), one per row"""
+        body = html.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+        out = []
+        for tr in _re.findall(r"<tr.*?</tr>", body, _re.S):
+            tds = [x for x in _re.findall(r"<t[dh][^>]*>", tr)]
+            out.append(_re.search(r'data-s="([^"]*)"', tds[col])[1])
+        return out
+    fl_, fr_ = cl.get("/findings").text, cl.get(f"/findings?run={rid}").text
+    for n_, t_ in (("current state", fl_), ("stored run", fr_)):
+        check('data-sortable="findings"' in t_ and t_.count("data-sort=") == 7 and set(_cells(t_, 2)) <= {"", "1", "2", "3", "4", "5"}
+              and "9" in _cells(t_, 6) and all(_re.fullmatch(r"-?\d*", x) for x in _cells(t_, 4)), f"findings, {n_}: sort values for severity, Δ and status")
+    off_ = 1 if "data-checkall" in lst_ else 0
+    check('data-sortable="hosts"' in lst_ and lst_.count("data-sort=") == 8 and all(_re.fullmatch(r"(20\d{12})?", x) for x in _cells(lst_, 7 + off_))
+          and all(_re.fullmatch(r"[\d.]*", x) for x in _cells(lst_, 1 + off_)) and any(int(x or 0) >= 1000 for x in _cells(lst_, 5 + off_)),
+          "hosts: sort values for address, findings and date")
     # ---- AUD-001 in the console: re-checks and the base run only close what the check covered ------------
     import yaml as _y
     from n8web import state as _S
@@ -219,7 +258,7 @@ def main() -> int:
     _m1 = _f38(_S.merge(_ab, [_adr("2026-12-02T10:00:00", None, [])], _catf))
     _m2 = _f38(_S.merge(_ab, [_adr("2026-12-02T10:00:00", {"computers": []}, [])], _catf))
     _an = _adr("2026-12-08T01:00:00", {"error": "no answer"}, [])
-    _cc = _S.carry(_an, {}, {"old": _ab}, _catf, {}, {"NWATCH-038": "old"})
+    _cc = _S.carry(_an, {}, {"old": _ab}, _catf, {}, {"NWATCH-038": [("old", None, [])]})
     _c3 = _f38(_cc)
     _m3 = _f38(_S.merge(_cc["data"], [_adr("2026-12-09T10:00:00", {"computers": []}, [])], _catf, ckey=_cc["ckey"]))
     check(_m1["affected"] == [_eol] and _m1["status"] == "OPEN" and _m2["status"] == "RESOLVED"
@@ -722,9 +761,26 @@ def main() -> int:
     fpage_v = sc.get("/findings/NWATCH-001", headers=hv)
     check(fpage_v.status_code == 200 and "data-markhosts" not in fpage_v.text and "Re-check affected" not in fpage_v.text
           and "Revoke" not in fpage_v.text, "viewer: no mark form, no re-check button, no revoke on the finding page")
+    win_v = sc.get("/findings/NWATCH-001/window", headers=hv)
+    check(win_v.status_code == 200 and "Re-check affected" not in win_v.text and "#mark" not in win_v.text and 'id="winparts"' not in TestClient(sc.app, base_url=str(sc.base_url)).get("/findings/NWATCH-001/window").text,
+          "large window: a viewer gets no re-check and no mark, without sign-in nothing")
     fpage_o = sc.get("/findings/NWATCH-001", headers={"Authorization": "Bearer " + idt(roles=("n8watch.operator",))})
     check("data-markhosts" in fpage_o.text and fpage_o.text.count('name="device" value=') >= 2,
           "operator: mark form lists the affected hosts to choose from")
+    # host inventory of the current state: the same filters and numbers as the Hosts page, each host once
+    import report as _R_                                  # n8watch
+    now_, dev_ = sc.get("/?v=all", headers=hv).text, sc.get("/devices", headers=hv).text
+    lab_ = [x[0] for x in _R_.HOST_FILTERS]
+    page_ = {k_: int(n_) for k_, n_ in re.findall(r'class="chip[^"]*" href="\?f=(\w+)&[^>]*>(?:<i[^>]*></i>)?[^<]*? (\d+)</a>', dev_)}
+    bar_ = {k_: int(n_) for k_, n_ in re.findall(r'data-st="(\w+)"[^>]*>(?:<i[^>]*></i>)?[^<]*<span class="n">(\d+)</span>', now_)}
+    rows_ = [set(x.split()) for x in re.findall(r'<tr data-q=[^>]* data-st=" ([^"]*) "', now_)]
+    check(list(page_) == lab_ == list(bar_) and page_ == bar_ and all(bar_[k_] == sum(k_ in r_ for r_ in rows_) for k_ in lab_) and bar_["open"] and bar_["all"],
+          f"current state: hosts filter with the numbers of the Hosts page {bar_} / {page_}")
+    # the bar over the checks: every number fits the tiles and the table rows it shows
+    fbar_ = {k_: int(n_) for k_, n_ in re.findall(r'data-f="(\w+)"[^>]*>(?:<span class="c[^>]*></span>)?[^<]*<span class="n">(\d+)</span>', now_)}
+    tl_, tr_ = ([x.split() for x in re.findall(r'<' + t_ + r'[^>]* data-fl=" ([^"]*) "', now_)] for t_ in ('a class="tile', 'tr id="f-'))
+    check({"all", "OPEN", "CRIT", "REVIEW", "RESOLVED", "NEW", "RC"} <= set(fbar_) and fbar_["CRIT"] and fbar_["RC"] and fbar_["all"] == len(tl_) == len(tr_)
+          and all(n_ == sum(k_ in x for x in tl_) == sum(k_ in x for x in tr_) for k_, n_ in fbar_.items()), f"current state: filters of the checks {fbar_}")
     arch_ = sc.get("/archive", headers=hv).text
     import re as _re_n
     check('<a href="/archive" class="on"><b>Archive</b>' in arch_ and 'href="/archive"' in sc.get("/", headers=hv).text
@@ -736,6 +792,11 @@ def main() -> int:
     check(len(groups_) == 3 and nc_ and f'<script nonce="{nc_[1]}" src="/static/nav.js">' in rep_.text
           and "/static/nav.css" in rep_.text and 'class="nl on"' in arch_ and "/static/nav.js" in arch_,
           "navigation: fold-out groups on console and report pages, the area of the open page is marked")
+    # nav.css is also loaded in the report: a rule outside .topbar can hide parts of it (it hid the names in the side panel)
+    css_ = re.sub(r"/\*.*?\*/|@media[^{]*\{", "", (ROOT / "n8web" / "static" / "nav.css").read_text(), flags=re.S)
+    sels_ = [x.strip() for r_ in re.findall(r"([^{}]+)\{", css_) for x in r_.split(",")]
+    out_ = [x for x in sels_ if not re.match(r"(html:not\(\.navjs\) )?\.topbar ", x)]
+    check(len(sels_) > 15 and not out_, f"navigation: its styles touch only the menu, not the report below {out_ or ''}")
     src_ = sc.get("/findings", headers=hv).text
     check('<footer class="srcnote">' in src_ and 'href="https://github.com/1sLpN/n8watch-web"' in src_,
           "AGPL-3.0: console pages link the source code")
@@ -746,13 +807,23 @@ def main() -> int:
     num_ = lambda s: tuple(int(x) for x in s.split("."))
     check(re.fullmatch(r"\d+\.\d+\.\d+", ver_) and rel_ and num_(ver_) >= num_(rel_[0]),
           f"version: VERSION is X.Y.Z and not older than the newest release in the changelog ({ver_})")
-    foot_ = f'<footer class="srcnote">n8watch {ver_} ·'
     rid_ = sc.get("/api/runs", headers=hv).json()[0]["id"]
-    check(foot_ in src_ and all(f"· n8watch {ver_} · read-only audit" in sc.get(u_, headers=hv).text for u_ in ("/", f"/report/{rid_}")),
-          "version: in the footer of console and report pages")
-    lpv_ = TestClient(create_app(scfg), raise_server_exceptions=False, base_url="https://testserver").get("/login").text   # own client: /login renews the CSRF token
-    check(ver_ not in lpv_ and 'class="srcnote"' in lpv_,
-          "version: not on the sign-in page")
+    root_ = config.ROOT
+    try:
+        config.ROOT = tmp / "rel"
+        config.ROOT.mkdir()
+        (config.ROOT / "VERSION").write_text(ver_ + "\n")
+        for bd_, want_ in ((None, ver_), ("0a1b2c3", f"{ver_} · build 0a1b2c3"), ("0a1b2c3-dev\n", f"{ver_} · build 0a1b2c3-dev"), ("<b>x</b>", ver_)):
+            if bd_ is not None:
+                (config.ROOT / "BUILD").write_text(bd_)
+            vc_ = TestClient(create_app(scfg), raise_server_exceptions=False, base_url="https://testserver")   # own client: /login renews the CSRF token
+            check(f'<footer class="srcnote">n8watch {want_} · <a' in vc_.get("/findings", headers=hv).text
+                  and all(f"· n8watch {want_} · read-only audit" in vc_.get(u_, headers=hv).text for u_ in ("/", f"/report/{rid_}")),
+                  f"version: footer of console and report pages, file BUILD {bd_!r}: n8watch {want_}")
+            lpv_ = vc_.get("/login").text
+            check(ver_ not in lpv_ and "0a1b2c3" not in lpv_ and 'class="srcnote"' in lpv_, "version: neither version nor build on the sign-in page")
+    finally:
+        config.ROOT = root_
     fn_ = re.search(r"^c\(\) \{.*?^rule\(\)[^\n]*$", (ROOT / "setup.sh").read_text(encoding="utf-8"), re.M | re.S).group(0)
     vl_ = re.search(r"^VERSION=.*$", (ROOT / "setup.sh").read_text(encoding="utf-8"), re.M).group(0)
     wz_ = [subprocess.run(["bash", "-c", f'set -Eeuo pipefail; E= R= B= D=; HERE=$1\n{vl_}\n{fn_}\nbanner', "_", str(h_)],
@@ -1058,6 +1129,11 @@ def main() -> int:
     r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "views_reports_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)
     print(r.stdout, end="")
     check(r.returncode == 0, "own views and weekly reports" + ("" if r.returncode == 0 else f": {r.stderr[-800:]}"))
+
+    # checks of Active Directory with passwords in the data: the same way
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "ad_checks_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)
+    print(r.stdout, end="")
+    check(r.returncode == 0, "Active Directory checks, no password stored" + ("" if r.returncode == 0 else f": {r.stderr[-800:]}"))
 
     # limits and clean-up around the sign-in, the audit log and the worker: the same way
     r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "limits_test.py"), "--n8watch", a.n8watch], capture_output=True, text=True)

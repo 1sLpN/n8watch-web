@@ -65,6 +65,7 @@ n8watch.py run ──► collectors.py ──► raw/*.txt|xml   (unchanged tool
 | `siem.py` | Audit and run events as syslog, queued while the receiver is away |
 | `deadline.py` | One time limit for a whole network conversation |
 | `checks.py` | Turns the data model into findings – **all decision logic lives here** |
+| `evidence.py` | What a tool or the directory answered for one affected entry: kept at the end of a run, shown by the console |
 | `scoring.py` | Exposure score per group and overall |
 | `changes.py` | Comparison with the previous run, device identity |
 | `history.py` | History per finding/host over several runs |
@@ -194,6 +195,10 @@ nmap -sU -n -Pn -T3 --max-rate 300 -p 53,111,123,137,161,623,1434,1900 --script 
 - **Traces:** "authentication failure" logs/traps on many devices.
 
 ### ldap – AD queries (read only)
+SYSVOL (NWATCH-055/056) is read over one SMB connection to the DC (impacket): list folders, open files with read access only,
+search them in memory. No file reaches the scanner's disk; a password is replaced by `********` before anything is stored.
+**Traces:** 4624/4776 at the DC, many reads in SYSVOL (5145 if detailed file share auditing is on).
+
 Via python3-ldap3 over LDAPS 636 (or StartTLS with `ad.ldap_starttls`): DC certificate verified against `ad.ldaps_ca`, name
 against `ad.dc_name`, NTLM with the channel binding token (RFC 5929 `tls-server-end-point`), no fallback. Without a CA the
 LDAP checks are "not checked". NetExec LDAP (DC certificate not verified) only with `ad.unverified_ldap_tools: [certipy, nxc]`.
@@ -299,6 +304,15 @@ Unless stated otherwise: **no data → NOT_CHECKED**, **condition not met → RE
 | 049 AD CS ESC6/ESC16 | certipy | ESC6 **and** ESC16 on the same CA. **REVIEW** if only one of them (mitigated by strong certificate mapping on patched DCs) | `certutil -config <CA> -getreg policy\EditFlags` |
 | 050 Tier 0 not in Protected Users | LDAP (ldap3) | enabled account, also nested, in Domain/Enterprise/Schema Admins or Administrators and not (also nested) in Protected Users; groups recognised by RID, so localised names work | `Get-ADGroupMember 'Domain Admins' -Recursive` vs. `Get-ADGroupMember 'Protected Users' -Recursive` |
 | 051 DCs accept NTLMv1 | LDAP + SYSVOL | LmCompatibilityLevel < 5 or not set (default 3) in the GPOs linked to the domain/OUs above a DC (disabled links, blocked inheritance and disabled computer settings respected; site links not read). GPOs with different values = **REVIEW**. Windows Server 2025+ has no NTLMv1 | `Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa LmCompatibilityLevel` on the DC |
+| 055 Passwords in GPOs | SYSVOL (SMB, read only) | filled `cpassword` in a file of Group Policy Preferences; never decrypted. Unreadable, locked or larger than 2 MB = **REVIEW**; it closes nothing that was found there before | `findstr /S /I /M cpassword \\<domain>\SYSVOL\<domain>\Policies\*.xml` |
+| 056 Passwords in scripts | SYSVOL/NETLOGON (SMB, read only) | never OPEN – **REVIEW** for lines that match a pattern: `net use`/`net user`, `ConvertTo-SecureString … -AsPlainText`, `psexec`, `schtasks`, `sqlcmd`, `cmdkey` (almost certain), `password=`, `pwd=`, `kennwort=` … (possible). Variables, prompts and placeholders do not count. In front of the masked password only command, option names, paths and account are shown | open the file |
+| 057 AS-REP roasting | LDAP UAC 4194304 | any enabled user account with the flag | `Get-ADUser -Filter {DoesNotRequirePreAuth -eq $true}` |
+| 058 Weak flags | LDAP UAC 32, 128, 2097152 | any enabled user or computer account with one of the flags (trusts left out) | `Get-ADUser -Filter {PasswordNotRequired -eq $true}` |
+| 059 Passwords in text fields | LDAP description, info, comment (ldap3) | never OPEN – **REVIEW**: account and field, never the text | `Get-ADUser <u> -Prop description,info,comment` |
+| 060 LAPS | LDAP (ldap3) | active Windows computer (no DC, no cluster name) without an expiry date of old or new LAPS. **REVIEW** if it is hybrid joined (`userCertificate` set): the password may be in Entra ID, which AD does not show | `Get-LapsADPassword <pc>`, Entra ID: Devices |
+| 061 Admin accounts | LDAP | Tier-0 account without a logon for > `ad.admin_inactive_days` (90) or with a password older than `ad.admin_password_max_age_days` (365) | `Get-ADUser <u> -Prop LastLogonDate,PasswordLastSet` |
+| 062 Password policy | LDAP domain object | minimum length < `ad.min_password_length` (12) or reversible encryption. Fine-grained policies are not visible | `Get-ADDefaultDomainPasswordPolicy` |
+| 063 Account lockout | LDAP domain object | lockout threshold 0 (accounts are never locked). Fine-grained policies are not visible | `Get-ADDefaultDomainPasswordPolicy \| Select LockoutThreshold` |
 
 ### Cleartext & legacy systems
 
@@ -403,7 +417,8 @@ A low score with low coverage means *unknown*, not *safe*. All values can be ove
 ## 9. Reproducing and verifying a result
 
 1. **Look at the finding:** the detail panel shows the method (`method`), the note (`note`) and, per device, *why* it is
-   affected – derived from the raw data (banner line, script output, certipy result).
+   affected – derived from the raw data (banner line, script output, certipy result). In the console, *Evidence* below an
+   entry shows the lines themselves with command and time.
 2. **Look at the raw data:** `runs/<run>/raw/` contains the unchanged tool output; `run.log` the exact command lines.
 3. **Repeat a single step** against a single host (test run, does not count as previous run):
    ```bash

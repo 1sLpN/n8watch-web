@@ -3,6 +3,7 @@
 via Apache + mod_auth_openidc in front of the app)."""
 from __future__ import annotations
 
+import base64
 import ipaddress
 import os
 import re
@@ -94,7 +95,7 @@ def create_app(cfg: dict) -> FastAPI:
         db.connect(cfg["db"]).close()                   # schema migrations (delivery 2: marks, audit)
     except (OSError, PermissionError) as ex:
         raise SystemExit(f"[-] database not writable: {cfg['db']} ({ex}) – run the import once with sudo, it hands the file over")
-    con = db.connect(cfg["db"], readonly=True)          # all reads
+    con = db.Reader(cfg["db"])                          # all reads, one connection per thread
     _w = threading.local()
 
     def wcon():
@@ -125,6 +126,8 @@ def create_app(cfg: dict) -> FastAPI:
     _su = str(cfg.get("source_url") or "")
     SOURCE_URL = _su if re.fullmatch(r"https?://[^\s\"'<>]+", _su) else ""   # AGPL-3.0 §13 note at the page bottom
     VERSION = config.version()                       # shown to signed-in users only, never on the sign-in page
+    _bd = config.build()
+    FOOTER = VERSION + (f" · build {_bd}" if VERSION and _bd else "")
     LEVEL = {"viewer": 1, "analyst": 2, "operator": 3}
     secure_cookies = mode != "local"
     # AUD-011: the CSRF cookie is __Host- (Secure, no Domain, path /) and bound to the sign-in: token = random part +
@@ -218,7 +221,9 @@ def create_app(cfg: dict) -> FastAPI:
     import selection as S  # noqa: E402  (n8watch – which checks run)
     from . import checksel as CS
     from . import reports as RP
+    from .hosts import flags as host_flags
     from . import views as V
+    import evidence  # noqa: E402  (n8watch – what a tool or the directory answered for one entry)
     import report   # noqa: E402  (n8watch – why() explains each affected entry from the raw data)
 
     import inspect
@@ -363,7 +368,11 @@ def create_app(cfg: dict) -> FastAPI:
     @lru_cache(maxsize=16)
     def run_data(rid, _sha):
         r = con.execute("SELECT blob FROM runs WHERE id=?", (rid,)).fetchone()
-        return importer.load_blob(r["blob"]) if r else None
+        return {**importer.load_blob(r["blob"]), "_run": rid} if r else None
+
+    @lru_cache(maxsize=16)
+    def evidence_of(rid, _sha):
+        return evidence.Evidence(run_data(rid, _sha))
 
     def data(rid):
         s = con.execute("SELECT sha256 FROM runs WHERE id=?", (rid,)).fetchone()
@@ -410,7 +419,7 @@ def create_app(cfg: dict) -> FastAPI:
                                              project=meta("project", ""), csrf=token, me=request.state.ident.name,
                                              ident=request.state.ident, sso=mode != "local", logout=logout_url(request), today=M.today(),
                                              max_days=cfg.get("max_accept_days") or 365, source_url=SOURCE_URL,
-                                             version=VERSION, flash=flash(request), **ctx)
+                                             version=FOOTER, flash=flash(request), **ctx)
         resp = HTMLResponse(html, status_code=status_code)
         set_csrf(resp, token)
         return resp
@@ -540,13 +549,25 @@ def create_app(cfg: dict) -> FastAPI:
         missing = {k: {"state": sid, "since": since[k]} for k, sid in lastfull.items() if k not in present and k not in gone}
         partial = state.unchecked(data(base_id), lastfull, gone)       # AUD-001: answered, but not covered
         ad = {}                                                        # AUD-001: base run without the AD data
-        if not changes.ad_checked(data(base_id), "NWATCH-038"):
+        for fid_ in ("NWATCH-038", *changes.SYSVOL_FIDS):
+            want = changes.unread(data(base_id), fid_) if changes.ad_checked(data(base_id), fid_) else None      # None: everything
+            if want == []:
+                continue
             fr = full_runs()
-            sid = next((x for x in reversed(fr[:fr.index(base_id)]) if changes.ad_checked(data(x), "NWATCH-038")), None)
-            if sid:
-                ad["NWATCH-038"] = sid
+            found = {r["device"] for r in q("SELECT DISTINCT device FROM affected WHERE fid=? AND device LIKE 'x:%'", fid_)}
+            for x in reversed(fr[:fr.index(base_id)]):
+                if want is not None:                               # only files in which something was found before
+                    want = [w for w in want if any(changes.in_paths(d_, [w]) and " – not read" not in d_ for d_ in found)]
+                if want == []:
+                    break
+                st_ = known_state(x, b["started"]) if fid_ in changes.SYSVOL_FIDS else data(x)
+                if not changes.ad_checked(st_, fid_):
+                    continue
+                out_ = changes.unread(st_, fid_)
+                ad.setdefault(fid_, []).append((x, want, out_))
+                want = [u for u in out_ if want is None or changes.in_paths(u, want)] + [w for w in want or [] if changes.in_paths(w, out_) and w not in out_]
         states = {sid: known_state(sid, b["started"])
-                  for sid in {v["state"] for v in missing.values()} | {v["state"] for v in partial.values()} | set(ad.values())}
+                  for sid in {v["state"] for v in missing.values()} | {v["state"] for v in partial.values()} | {x[0] for xs in ad.values() for x in xs}}
         return state.carry(data(base_id), missing, states, cat["findings"], partial, ad)
 
     def carry_notes(m, carried):
@@ -622,11 +643,14 @@ def create_app(cfg: dict) -> FastAPI:
         rc = {fid: M.compact(list(m["rc"].get(fid, [])) + list(m["cnotes"].get(fid, [])) + list(cs["notes"].get(fid, [])))
               for fid in set(m["rc"]) | set(m["cnotes"]) | set(cs["notes"])}
         live = {"as_of": m["as_of"], "base": base.get("started"), "rechecks": labels, "rc": rc, "nav": "" if static else nav_html("now"),
-                "version": "" if static else VERSION,
+                "version": "" if static else FOOTER,
                 "prev_label": f"Full run {_dt(base.get('started'), '%d %b %H:%M')}"}
         if view:
             v_ = json.loads(view)
             live["view"] = {**v_, "nets": [ipaddress.ip_network(x) for x in v_["nets"]], "all_url": "/?v=all"}
+        if not static:                                   # the console knows every device, also those not seen now or removed
+            live["hosts"] = [{**h, "flags": host_flags(h, base_id)} for h in cs["hosts"].values()]
+            live["long_days"] = int(cfg.get("long_unseen_days") or 30)
         ref = cs["carried_data"]                         # compare with the base run incl. the carried entries
         return report.render(cur, {"findings": cat["findings"]}, ref, [ref] + rcs, report_cfg(),
                              title="Current state – latest result per device and check", history=hist, live=live)
@@ -673,8 +697,10 @@ def create_app(cfg: dict) -> FastAPI:
             html = head + "</div>" + env.get_template("viewedit.html").render(**ctx) + "</div></main>" + tail
         else:
             html = html.replace("<main>", "<main>" + bar, 1)
-        html = html.replace("</head>", '<link rel="stylesheet" href="/static/views.css"></head>', 1)
-        resp = report_html(html, ["/static/views.js"])
+        html = html.replace("</head>", '<link rel="stylesheet" href="/static/views.css"><link rel="stylesheet" href="/static/window.css"></head>', 1)
+        if shown and shown["spec"]["nets"]:                      # the large window shows the networks of the view, like the page
+            html = html.replace("<main", f'<main data-nets="{escape(" ".join(shown["spec"]["nets"]))}"', 1)
+        resp = report_html(html, ["/static/views.js", "/static/window.js"])
         resp.status_code = status_code
         set_csrf(resp, token)
         return resp
@@ -758,7 +784,7 @@ def create_app(cfg: dict) -> FastAPI:
         d = dict(d, inventory=inventory_for(rid, d))
         html = report.render(d, {"findings": cat["findings"]}, prev, [d], report_cfg(),
                              title=("Re-check " if r["profile"] == "test" else "Run ") + rid, history=hist,
-                             live={"nav": nav_html("trend"), "version": VERSION})
+                             live={"nav": nav_html("trend"), "version": FOOTER})
         return report_html(html)
 
     # ---- HTML archive: one self-contained file per full run + a weekly snapshot of the current state ----------
@@ -858,7 +884,7 @@ def create_app(cfg: dict) -> FastAPI:
                 opened.append({"fid": f["id"], "title": titles.get(f["id"], f["id"]), "sev": sev.get(f["id"], ""), "aff": aff,
                                "points": (points.get(f["id"]) or {}).get("points") or 0})
                 for x in aff:
-                    ip = None if x.startswith("AD: ") else importer.IP_RE.search(x)
+                    ip = None if x.startswith(importer.NO_ADDR) else importer.IP_RE.search(x)
                     kh = ip.group(1) if ip else x
                     h = per_host.setdefault(kh, {"name": host(kh) if ip else x, "ip": kh if ip else "", "fids": set()})
                     h["fids"].add(f["id"])
@@ -915,6 +941,8 @@ def create_app(cfg: dict) -> FastAPI:
                 "nums": {"open": len(opened), "new": None if diff is None else sum(len(x["new"]) for x in diff),
                          "fixed": None if diff is None else sum(len(x["fixed"]) for x in diff), "hosts": len(per_host)}}
 
+    mail_logo = "data:image/png;base64," + base64.b64encode(RP.LOGO.read_bytes()).decode()      # the file stands alone
+
     def report_build(pid: int, parts=None, now=None) -> dict | None:
         d = report_data(pid, parts, now)
         if not d:
@@ -926,7 +954,7 @@ def create_app(cfg: dict) -> FastAPI:
             if not (adir / name).exists():                       # written once, like every file of the archive
                 _write(adir / name, html)
             return name
-        return {"data": d, "html": env.get_template("weekly_mail.html").render(d=d, version=VERSION), "env": env, "store": store}
+        return {"data": d, "html": env.get_template("weekly_mail.html").render(d=d, version=VERSION, logo=mail_logo), "env": env, "store": store}
     app.state.report_build = report_build
 
     def report_form(pid: int, name: str, draft: dict | None = None) -> dict:
@@ -974,9 +1002,9 @@ def create_app(cfg: dict) -> FastAPI:
         b = report_build(pid, s_["parts"])
         if not b:
             return empty(request)
-        body = env.get_template("mail.html").render(d=b["data"], link="#", attach=bool(s_["attach"]), test=False)
+        body = env.get_template("mail.html").render(d=b["data"], link="#", attach=bool(s_["attach"]), test=False, logo="/static/mail-head.png")
         return render("weekly_preview.html", request, nav="profiles", d=b["data"], s=s_, subject=RP.subject(b["data"]),
-                      mail_html=Markup(body[body.index("<div"):body.rindex("</div>") + 6]), pid=pid)
+                      mail_html=Markup(body[body.index("<div"):body.rindex("</div>") + 6]), pid=pid, logo="/static/mail-logo.png")
 
     @app.get("/archive", response_class=HTMLResponse)
     def archive_page(request: Request):
@@ -1237,6 +1265,53 @@ def create_app(cfg: dict) -> FastAPI:
                       current=True, n_rc=len(k[1]), base=m["base"], n_carried=len(m["carried"]), prof=prof,
                       profiles=CS.profiles(con), sel=cs["sel"])
 
+    def tidy(aff: list[dict], devs: dict) -> list[str]:
+        """Entries without a device (accounts, computers in AD, files in SYSVOL): name and detail apart, and the device if
+        the console knows it. -> details that all entries have in common (taken out of the entries)"""
+        for a in aff:
+            a["name"], a["detail"], a["host"] = "", a["entry"], ""
+            if not a["device"].startswith("x:"):
+                continue
+            if m_ := re.match(r"^AD: (.+?)(?= \(| – | · |$)(.*)$", a["entry"], re.S):
+                a["name"], rest = m_[1], m_[2]
+                p_ = re.match(r"^ \((.*)\)(.*)$", rest, re.S)
+                a["detail"] = p_[1] + p_[2] if p_ else rest.lstrip(" –·")
+                short = "n:" + a["name"].rstrip("$").split(".")[0].upper()
+                if (a["name"].endswith("$") or "." in a["name"] and "LAPS" in a["entry"]) and short in devs:
+                    a["host"] = short
+            elif m_ := re.match(r"^SYSVOL: (.+?)(?:: | – )(.*)$", a["entry"], re.S):
+                a["name"], a["detail"] = m_[1], m_[2]
+            elif m_ := re.match(r"^(?!ESC\d)(.+?) \((.*)\)$", a["entry"], re.S) or re.match(r"^([^\s:]+): (.+)$", a["entry"], re.S):
+                a["name"], a["detail"] = m_[1], m_[2]             # domain controller, account, certificate template
+                short = "n:" + a["name"].split(".")[0].upper()
+                a["host"] = short if "." in a["name"] and short in devs else ""
+            else:
+                a["name"], a["detail"] = a["entry"], ""
+        if len(aff) < 3 or not all(a["entry"].startswith("AD: ") and a["name"] for a in aff):
+            return []
+        parts = [a["detail"].split(", ") for a in aff]
+        same = [x for x in dict.fromkeys(parts[0]) if x and all(x in y for y in parts)]
+        for a, y in zip(aff, parts):
+            a["detail"] = ", ".join(x for x in y if x not in same)
+        return [", ".join(same)] if same else []
+
+    def brief(aff: list[dict]) -> str:
+        """For the lists of the large window: short name, address and reason of each entry apart. -> reason all entries share"""
+        doms = {a["name"].partition(".")[2] if a["device"].startswith("x:") else "" for a in aff}
+        for a in aff:
+            ent, _, a["seen"] = a["entry"].partition(" · ")
+            if a["device"].startswith("x:"):
+                a["label"], a["addr"], point = a["name"].split(".")[0] if len(doms) == 1 and "" not in doms else a["name"], "", a["detail"]
+            else:
+                m_ = re.match(r"^(\d+(?:\.\d+){3}(?::\d+)?)(?: \([^()\s,]*\)(?=$|:))?:?(?: – )? ?(.*)$", ent, re.S)
+                a["label"], a["addr"], point = env.filters["devlabel"](a["device"]), m_[1] if m_ else a["ip"], m_[2] if m_ else ent
+                a["addr"] = "" if a["addr"] == a["label"] else a["addr"].replace(a["label"] + ":", "port ")
+            w = (a["why"] or "").removesuffix(f" – {a['os']}") if a["os"] else a["why"] or ""
+            w = w.partition(" – ")[0] if w.startswith("SMB banner: ") else w          # the OS stands next to the name
+            a["reason"] = w if not point or point.strip("()") in w else f"{point} – {w}" if w else point.strip("()")
+        rs = {a["reason"] for a in aff if a["reason"]}
+        return rs.pop() if len(aff) > 1 and len(rs) == 1 else ""
+
     @app.get("/findings/{fid}", response_class=HTMLResponse)
     def finding_page(request: Request, fid: str):
         if fid not in titles:
@@ -1244,6 +1319,23 @@ def create_app(cfg: dict) -> FastAPI:
         k = current_key()
         if not k:
             return empty(request)
+        return render("finding.html", request, nav="findings", **finding_data(k, fid))
+
+    @app.get("/findings/{fid}/window", response_class=HTMLResponse)
+    def finding_window(request: Request, fid: str, net: list[str] = Query([])):
+        """The same finding for the large window of the current state (static/window.js). net: networks of the view."""
+        k = current_key()
+        if fid not in titles or not k:
+            raise HTTPException(404, "finding not found")
+        try:
+            nets = [ipaddress.ip_network(x) for x in net]
+        except ValueError:
+            raise HTTPException(400, "not a network") from None
+        return render("finding_window.html", request, **finding_data(k, fid, nets))
+
+    def finding_data(k, fid: str, nets=()) -> dict:
+        """What the page and the window of a finding show. nets: only entries in these networks and entries without an address."""
+        from . import state
         cs = current(k)
         m, sc = cs["m"], cs["sc"]
         cur = m["data"]
@@ -1254,19 +1346,34 @@ def create_app(cfg: dict) -> FastAPI:
         devs = {r["key"]: dict(r) for r in q("SELECT key, os, first_run FROM devices")}
         aff = []
         for e in fraw.get("affected") or []:
+            if nets and not report._entry_in(e, nets):
+                continue
             dk = m["ckey"].get((fid, e)) or changes._key(e, names)
-            ips = importer.IP_RE.findall(e)
+            ips = changes.entry_ips(e)
             try:                                          # carried entries: the IP may belong to another device now
                 w = "" if (fid, e) in m["ckey"] else report.why(fid, e, ips[0] if ips else None, cur)
             except Exception:  # noqa: BLE001 – an explanation is optional
                 w = ""
             dv = devs.get(dk) or {}
             aff.append({"entry": e, "device": dk, "os": dv.get("os") or "", "why": w, "new": dv.get("first_run") == k[0],
-                        "carried": (fid, e) in m["ckey"],
-                        "mark": find(fid, "*" if dk.startswith("x:") else dk)})
+                        "carried": (fid, e) in m["ckey"], "ip": (ips or [""])[0],
+                        "mark": find(fid, dk)})
+        shas = {r["id"]: r["sha256"] for r in q("SELECT id, sha256 FROM runs")}
+        for a in aff:                                     # from the run that found the entry, also an earlier one
+            rid, e0 = state.origin(cur, fid, a["entry"])
+            a["ev"] = evidence_of(rid, shas[rid]).of(fid, e0) if rid in shas else None
+        common, whys = tidy(aff, devs), {a["why"] for a in aff}
+        shared = brief(aff)
+        if len(aff) >= 3 and len(whys) == 1 and "" not in whys:                    # said once above the table, not in every row
+            common = [*common, whys.pop()]
+            for a in aff:
+                a["why"] = ""
         seen_d: dict = {}
         for a in aff:                                   # hosts to choose from in the mark form
-            if not a["device"].startswith("x:") and a["device"] not in seen_d:
+            if a["device"] not in seen_d and a["device"].startswith("x:"):         # an entry without a device: account, file …
+                seen_d[a["device"]] = {"key": a["device"], "label": f'{a["name"]} ({a["detail"]})' if a["entry"].startswith("AD: ") and a["detail"] else
+                                       re.sub(r"^(?:AD|SYSVOL): ", "", a["entry"]), "os": "", "ip": ""}
+            elif a["device"] not in seen_d:
                 ip = importer.IP_RE.findall(a["entry"])
                 seen_d[a["device"]] = {"key": a["device"], "label": a["device"].split(":", 1)[-1], "os": a["os"],
                                        "ip": ip[0] if ip else ""}
@@ -1289,17 +1396,21 @@ def create_app(cfg: dict) -> FastAPI:
         p = sc["findings"].get(fid) or {}
         here = [mk for mk in cs["marks"] if mk["fid"] == fid]
         scope_dom = (sc["findings"].get(fid) or {}).get("scope") == "domain"
-        tgts = (cur.get("dcs") or []) if scope_dom else sorted({x["entry"].split()[0].split(":")[0] for x in aff
+        from_dc = scope_dom or set(S.NEEDS.get(fid, ("",))) <= {"ldap", "certipy"}     # the data comes from the DC
+        tgts = (cur.get("dcs") or []) if from_dc else sorted({x["entry"].split()[0].split(":")[0] for x in aff
                                                                   if not x["device"].startswith("x:") and not (x["mark"] and x["mark"]["kind"] == "reviewed")})
         rurl = "" if feff.get("off") else recheck_url(tgts, [fid], f"Re-check {fid}")
-        return render("finding.html", request, nav="findings", run=base_r, recheck=rurl, recheck_dom=scope_dom,
+        return dict(shared=shared, run=base_r, recheck=rurl, recheck_dom=from_dc, checked=p.get("checked", True), window_net=bool(nets),
+                      base_status=next((x["status"] for x in cs["carried_data"].get("findings", []) if x["id"] == fid), None),
+                      ips=list(dict.fromkeys(a["ip"] for a in aff if a["ip"])),
                       f={"fid": fid, "status": S.shown(feff), "off": feff.get("off"), "was": feff.get("was"), "n_affected": len(feff.get("affected") or []),
                          "points": p.get("points", 0), "calc": p.get("calc", ""), "severity": p.get("severity", ""),
                          "note": fraw.get("note", ""), "method": fraw.get("method", ""), "v": fraw.get("v")},
                       fid=fid, title=titles.get(fid, fid), info=cat["info"].get(fid) or {}, aff=aff,
-                      hist=hv.get("f", {}).get(fid, []), hist_runs=hv.get("runs", []), row=row, meth=meth, mit=mit,
-                      trend=trend, is_latest=True, rc=M.compact(m["rc"].get(fid, []) + m["cnotes"].get(fid, [])), marks_here=here, as_of=m["as_of"],
-                      mark_hosts=mark_hosts)
+                      common=common, hist=[(re.sub(r"^(?:ad|sysvol): ", "", str(x[0])), x[1] and re.sub(r"^(?:ad|sysvol): ", "", str(x[1])), x[2])
+                                           for x in hv.get("f", {}).get(fid, [])], hist_runs=hv.get("runs", []), row=row, meth=meth, mit=mit,
+                      trend=trend, is_latest=True, rc=M.compact(m["rc"].get(fid, []) + m["cnotes"].get(fid, []), split=True), marks_here=here, as_of=m["as_of"],
+                      mark_hosts=mark_hosts, mark_entries=any(h["key"].startswith("x:") for h in mark_hosts))
 
     # ---- writing: marks -----------------------------------------------------------------------------
     async def still_signed_in(request: Request) -> None:
@@ -1356,6 +1467,11 @@ def create_app(cfg: dict) -> FastAPI:
         try:
             if form.get("target") and "|" in form["target"]:
                 form["fid"], form["device"] = form["target"].split("|", 1)
+            if k and form.get("fid") in order:              # entries without a device (accounts, files) of this finding
+                cur_ = current(k)["m"]
+                nm_ = changes._names(cur_["data"])
+                valid_dev |= {dk for f_ in cur_["data"].get("findings", []) if f_["id"] == form["fid"] for e_ in f_.get("affected") or []
+                              if (dk := cur_["ckey"].get((f_["id"], e_)) or changes._key(e_, nm_)).startswith("x:")}
             if form.get("scope") == "hosts":                # several hosts chosen on the finding page
                 devs = list(dict.fromkeys(d for d in request.state.form_lists.get("device", []) if d))
                 if not devs:
@@ -1372,7 +1488,7 @@ def create_app(cfg: dict) -> FastAPI:
                 ids = [M.create(wcon(), cfg, user, form.get("fid", ""), d, form.get("kind", ""), form.get("reason", ""),
                                 form.get("owner", ""), form.get("expires", ""), valid_fids=set(order), valid_devices=valid_dev)
                        for d in devs]
-                return _back(form, msg=f"saved for {len(ids)} host{'s' if len(ids) > 1 else ''} "
+                return _back(form, msg=f"saved for {len(ids)} {('entries' if len(ids) > 1 else 'entry') if devs[0].startswith('x:') else 'hosts' if len(ids) > 1 else 'host'} "
                                        f"(mark{'s' if len(ids) > 1 else ''} #{ids[0]}{'–#' + str(ids[-1]) if len(ids) > 1 else ''})")
             if form.get("scope") == "all":
                 form["device"] = "*"
@@ -1705,32 +1821,14 @@ def create_app(cfg: dict) -> FastAPI:
     SEV_SHORT = {"critical": "CRIT", "high": "HIGH", "medium": "MED", "low": "LOW", "info": "INFO"}
     env.globals.update(SEV_COL=SEV_COL, SEV_SHORT=SEV_SHORT)
 
+    FILTERS = [x[0] for x in report.HOST_FILTERS]
+
     def _hosts_filter(H, f, qtext):
-        if f == "retired":
-            hs = [h for h in H.values() if h["retired"]]
-            f = "none"
-        else:
-            hs = [h for h in H.values() if not h["retired"]]
         if f == "none":
-            pass
-        elif f == "open":
-            hs = [h for h in hs if h["n_open"]]
-        elif f == "crit":
-            hs = [h for h in hs if h["worst"] == "critical"]
-        elif f == "review":
-            hs = [h for h in hs if h["n_review"] and not h["n_open"]]
-        elif f == "clean":
-            hs = [h for h in hs if h["seen_now"] and not h["n_open"] and not h["n_review"]]
-        elif f == "new":
-            hs = [h for h in hs if h["seen_now"] and h["first_run"] == current_key()[0]]
-        elif f == "rc":
-            hs = [h for h in hs if h["rc"]]
-        elif f == "gone":
-            hs = [h for h in hs if not h["seen_now"]]
-        elif f == "long":
-            hs = [h for h in hs if h["long"]]
+            hs = [h for h in H.values() if not h["retired"]]
         else:
-            hs = [h for h in hs if h["seen_now"]]
+            f, run = f if f in FILTERS else "all", current_key()[0]
+            hs = [h for h in H.values() if f in host_flags(h, run)]
         if qtext:
             ql = qtext.lower()
             hs = [h for h in hs if ql in " ".join([h["label"], h.get("ip") or "", h.get("os") or "",
@@ -1744,17 +1842,8 @@ def create_app(cfg: dict) -> FastAPI:
             return empty(request)
         cs = current(k)
         H, m = cs["hosts"], cs["m"]
-        seen = [h for h in H.values() if h["seen_now"]]
-        live = [h for h in H.values() if not h["retired"]]          # seen now, or not seen (last known state counts)
-        counts = {"all": len(seen), "open": sum(1 for h in live if h["n_open"]),
-                  "review": sum(1 for h in live if h["n_review"] and not h["n_open"]),
-                  "clean": sum(1 for h in seen if not h["n_open"] and not h["n_review"]),
-                  "new": sum(1 for h in seen if h["first_run"] == k[0]), "rc": sum(1 for h in H.values() if h["rc"]),
-                  "gone": sum(1 for h in live if not h["seen_now"]),
-                  "crit": sum(1 for h in live if h["worst"] == "critical"),
-                  "stale": sum(1 for h in live if h["stale"]),
-                  "long": sum(1 for h in live if h["long"]), "retired": sum(1 for h in H.values() if h["retired"]),
-                  "carried": sum(1 for h in live if h["carried"])}
+        fl = [host_flags(h, k[0]) for h in H.values()]
+        counts = {x: sum(1 for y in fl if x in y) for x in FILTERS}
         hs = _hosts_filter(H, f, q_)
         hs.sort(key=lambda h: (-h["pts"], -h["n_open"], h["label"]))
         if g == "os":
@@ -1780,7 +1869,7 @@ def create_app(cfg: dict) -> FastAPI:
         sel_rc = recheck_url([selh["ip"]] if selh and selh.get("ip") else [], [x["fid"] for x in selh["items"]] or ["NWATCH-001", "NWATCH-003"],
                              f"Re-check {selh['label']}") if selh else ""
         return render("devices.html", request, nav="devices", H=H, groups=glist, hosts=hs, counts=counts, f=f, g=g, v=v,
-                      qtext=q_, sel=selh, sel_rc=sel_rc, as_of=m["as_of"], base=m["base"], n_rc=len(k[1]),
+                      qtext=q_, sel=selh, sel_rc=sel_rc, host_filters=report.HOST_FILTERS, as_of=m["as_of"], base=m["base"], n_rc=len(k[1]),
                       long_days=int(cfg.get("long_unseen_days") or 30), bulk=f != "retired" and v != "tiles" and request.state.ident.can("operate"),
                       back=request.scope["path"] + ("?" + request.url.query if request.url.query else ""))
 

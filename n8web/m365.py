@@ -129,6 +129,9 @@ def payload(msg, to: list[str]) -> bytes:
     """The e-mail in Graph's form. No copy in the mailbox: with an attachment a list of weak spots would pile up there."""
     files = [{"@odata.type": "#microsoft.graph.fileAttachment", "name": p.get_filename(), "contentType": p.get_content_type(),
               "contentBytes": base64.b64encode(p.get_payload(decode=True)).decode()} for p in msg.iter_attachments()]
+    files += [{"@odata.type": "#microsoft.graph.fileAttachment", "name": p.get_filename(), "contentType": p.get_content_type(), "isInline": True,
+               "contentId": p["Content-ID"].strip("<> "), "contentBytes": base64.b64encode(p.get_payload(decode=True)).decode()}
+              for p in msg.walk() if p["Content-ID"]]                # the logo
     return json.dumps({"message": {"subject": str(msg["Subject"]), "body": {"contentType": "HTML", "content": msg.get_body(("html",)).get_content()},
                                    "toRecipients": [{"emailAddress": {"address": a}} for a in to], "attachments": files},
                        "saveToSentItems": False}).encode()

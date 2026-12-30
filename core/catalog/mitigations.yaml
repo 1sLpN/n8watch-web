@@ -101,13 +101,16 @@ M08:
   title: Harden AD accounts – machine account quota, service accounts, delegation
   where: Active Directory
   effort: medium
-  findings: [NWATCH-012, NWATCH-013, NWATCH-014, NWATCH-050]
+  findings: [NWATCH-012, NWATCH-013, NWATCH-014, NWATCH-050, NWATCH-057, NWATCH-058, NWATCH-061, NWATCH-062, NWATCH-063]
   before: "Who creates computer accounts today (domain join by users?) – delegate that right to specific groups."
   steps:
     - "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'='0'}"
     - "Move service accounts with SPNs to gMSA or use random passwords of ≥ 25 characters; msDS-SupportedEncryptionTypes = 0x18 (AES only)"
     - "Replace unconstrained delegation with constrained delegation/RBCD; admin accounts \"Account is sensitive and cannot be delegated\" or group Protected Users"
     - "Tier-0 admin accounts into Protected Users (Add-ADGroupMember 'Protected Users' -Members <admin>) – one account first, then the rest; service accounts and the break-glass account stay outside"
+    - "Remove weak flags: Set-ADAccountControl <account> -DoesNotRequirePreAuth $false -PasswordNotRequired $false -AllowReversiblePasswordEncryption $false -UseDESKeyOnly $false, then set a new password"
+    - "Disable admin accounts nobody uses, change admin passwords older than a year"
+    - "Default Domain Policy: minimum length 12 or more, lockout after about 10 wrong attempts"
   check: "Get-ADDomain | Select -Expand 'ms-DS-MachineAccountQuota'; Get-ADComputer -Filter {TrustedForDelegation -eq $true}"
 
 M09:
@@ -282,3 +285,28 @@ M23:
     - "vCenter: update to 8.0 U3m, 9.0.2.0300 or 9.1.2 or later; allow access only from the management network"
     - "IIS with ASP.NET: .NET Framework update of 8 December 2026 and IIS update of 10 December 2026, then restart the server"
   check: "(Get-Item $env:windir\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Web.dll).VersionInfo.ProductVersion   # 4.8.1: 4.8.9366.0 · 4.8: 4.8.4813.0 · 4.6.2–4.7.2: 4.7.4152.0 or higher"
+
+M24:
+  title: Remove passwords from SYSVOL, scripts and AD fields
+  where: Active Directory, SYSVOL/NETLOGON
+  effort: low
+  findings: [NWATCH-055, NWATCH-056, NWATCH-059]
+  before: "Find out where each account is used – the password has to be changed there, too. Every password found here counts as known."
+  steps:
+    - "GPO: delete the preference entry with the password (Group Policy Management, Preferences), check that no file with cpassword is left in SYSVOL"
+    - "Scripts: map drives by GPO with the user's own sign-in, services and tasks with gMSA; remove the password from the file"
+    - "Description, notes and comment of the account: empty the field"
+    - "Change every password that was found"
+  check: "findstr /S /I /M cpassword \\\\<domain>\\SYSVOL\\<domain>\\Policies\\*.xml"
+
+M25:
+  title: Manage local administrator passwords with Windows LAPS
+  where: Windows clients and servers, GPO or Intune
+  effort: medium
+  findings: [NWATCH-060]
+  before: "Decide where the password is kept: Active Directory (schema update with Update-LapsADSchema) or Entra ID. One device can only use one of them."
+  steps:
+    - "AD: Set-LapsADComputerSelfPermission for the OUs, then the GPO \"Configure password backup directory\""
+    - "Entra ID: switch on LAPS in the device settings and assign the policy by Intune or GPO"
+    - "Start with a pilot group, then all clients and servers"
+  check: "Get-LapsADPassword <computer>   # Entra ID: Devices, Local administrator password recovery"

@@ -56,7 +56,8 @@ oidc-secrets.conf
 *.env
 .env*
 
-# release output – built by tools/release.sh, published as files, not in the tree
+# release output – built by tools/release.sh, published as files, not in the tree (BUILD: the build id, only in the archive)
+/BUILD
 *.zip
 *.SHA256SUMS
 *.SHA256SUMS.asc

@@ -50,7 +50,10 @@ if [[ $MODE == stable ]] || ! skipped sbom; then
 fi
 if ((fail)); then echo "[-] release blocked – see $LOG and $LOG.<gate>.out" | tee -a "$LOG"; exit 1; fi
 rm -f "$LOG".*.out 2>/dev/null || true
-git archive --format=zip --prefix="$NAME/" -o "$OUT" HEAD && python3 -I -m zipfile -t "$OUT" >/dev/null \
+# BUILD exists only in the archive: a commit cannot contain its own id. The console shows it in the footer.
+BUILD=$SHA; [[ $MODE == dev ]] && BUILD=$SHA-dev
+git archive --format=zip --prefix="$NAME/" --add-virtual-file="$NAME/BUILD:$BUILD" -o "$OUT" HEAD && python3 -I -m zipfile -t "$OUT" >/dev/null \
+  && python3 -I -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode() != sys.argv[3])' "$OUT" "$NAME/BUILD" "$BUILD" \
   || { rm -f "$OUT"; echo "[-] the archive could not be written – no release" | tee -a "$LOG"; exit 1; }
 # bind the evidence to the archive: commit, tree and archive hash in the gate log; one SHA256SUMS for all files
 { echo "commit   $(git rev-parse HEAD)"; echo "tree     $(git rev-parse HEAD^{tree})"

@@ -60,6 +60,15 @@ def version() -> str:
     return v if re.fullmatch(r"\d+\.\d+\.\d+", v) else ""
 
 
+def build() -> str:
+    """Commit id this release was built from (file BUILD, written into the archive by tools/release.sh); empty for a git clone."""
+    try:
+        b = (ROOT / "BUILD").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return b if re.fullmatch(r"[0-9a-f]{7,40}(-dev)?", b) else ""
+
+
 def home() -> Path:
     """Home of the real user – also under sudo, so that ~ in the config does not become /root."""
     u = os.environ.get("SUDO_USER")

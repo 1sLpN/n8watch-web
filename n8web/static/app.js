@@ -7,17 +7,33 @@
     var inp = document.querySelector('input[data-filter="' + id + '"]');
     var term = inp ? inp.value.trim().toLowerCase() : "";
     var on = Array.prototype.map.call(document.querySelectorAll('.chip.on[data-for="' + id + '"]'), function (c) { return c.dataset.val; });
+    // a long table (data-cap) starts with its first rows; a filter always looks at all of them
+    var rows = tbl.querySelectorAll("tbody tr:not(.evrow)"), cap = +tbl.dataset.cap || 0;
+    if (cap && (term || on.length || tbl.dataset.all || rows.length <= cap + 5)) cap = 0;
     var shown = 0;
-    tbl.querySelectorAll("tbody tr").forEach(function (tr) {
+    rows.forEach(function (tr) {
       var st = (tr.dataset.status || "").split(" ");
       var okS = !on.length || on.some(function (v) { return st.indexOf(v) >= 0; });
       var okT = !term || (tr.dataset.text || tr.textContent).toLowerCase().indexOf(term) >= 0;
-      tr.classList.toggle("hide", !(okS && okT));
-      if (okS && okT) shown++;
+      var ok = okS && okT && (!cap || shown < cap);
+      tr.classList.toggle("hide", !ok);
+      var ev = tr.nextElementSibling;                 // the evidence below an entry goes with it
+      if (ev && ev.classList.contains("evrow")) ev.classList.toggle("hide", !ok);
+      if (ok) shown++;
     });
     var c = document.querySelector('[data-count="' + id + '"]');
-    if (c) c.textContent = shown;
+    if (c) c.textContent = cap ? shown + " of " + rows.length : shown;
+    var all = document.querySelector('[data-showall="' + id + '"]');
+    if (all) all.hidden = !cap;
   }
+  document.querySelectorAll("table[data-cap]").forEach(function (t) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "btn"; b.dataset.showall = t.id;
+    b.textContent = "Show all " + t.querySelectorAll("tbody tr:not(.evrow)").length;
+    b.addEventListener("click", function () { t.dataset.all = "1"; apply(t.id); });
+    t.parentNode.insertAdjacentElement("afterend", b);
+    apply(t.id);
+  });
   document.querySelectorAll("input[data-filter]").forEach(function (i) {
     i.addEventListener("input", function () { apply(i.dataset.filter); });
   });
@@ -31,6 +47,55 @@
   });
   document.querySelectorAll(".chip.on[data-for]").forEach(function (c) { apply(c.dataset.for); });
 })();
+// Sorting by a click on a heading: <table data-sortable="NAME"> with <th data-sort="text|num">. A cell gives its value in data-s
+// (severity, status and dates by meaning), otherwise its text counts; empty cells are always last. First click: text A–Z,
+// numbers highest first; second click: the other way round; third click: the order of the page again. data-order names the
+// column (data-col) the page is sorted by. The choice stays in this tab, also when a filter loads the page again.
+document.querySelectorAll("table[data-sortable]").forEach(function (tbl) {
+  var body = tbl.tBodies[0], rows = Array.prototype.slice.call(body.rows), key = "n8sort:" + tbl.dataset.sortable;
+  var heads = Array.prototype.slice.call(tbl.tHead.rows[0].cells), collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+  var base = heads.findIndex(function (h) { return tbl.dataset.order && h.dataset.col === tbl.dataset.order; });
+  var names = heads.map(function (h) { return h.dataset.sort ? h.textContent.trim() : ""; });
+  function first(i) { return heads[i].dataset.sort === "num" ? "descending" : "ascending"; }
+  function value(tr, i) {
+    var c = tr.cells[i], v = (c.dataset.s !== undefined ? c.dataset.s : c.textContent).trim();
+    return v === "" ? null : heads[i].dataset.sort === "num" ? Number(v) : v;
+  }
+  var col = base, dir = base < 0 ? "" : first(base);
+  function show() {
+    var list = rows;
+    if (col >= 0) {
+      var sign = dir === "ascending" ? 1 : -1, num = heads[col].dataset.sort === "num";
+      list = rows.map(function (tr, n) { return { tr: tr, n: n, v: value(tr, col) }; }).sort(function (a, b) {
+        if (a.v === null || b.v === null) return (a.v === null) - (b.v === null) || a.n - b.n;
+        return sign * (num ? a.v - b.v : collator.compare(a.v, b.v)) || a.n - b.n;
+      }).map(function (x) { return x.tr; });
+    }
+    list.forEach(function (tr) { body.appendChild(tr); });
+    heads.forEach(function (h, i) { if (i === col) h.setAttribute("aria-sort", dir); else h.removeAttribute("aria-sort"); });
+  }
+  heads.forEach(function (h, i) {
+    if (!h.dataset.sort) return;
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "sortb"; b.textContent = h.textContent;
+    h.textContent = ""; h.appendChild(b);
+    b.addEventListener("click", function () {
+      if (i !== col) { col = i; dir = first(i); }
+      else if (dir === first(i)) dir = dir === "ascending" ? "descending" : "ascending";
+      else { col = base; dir = base < 0 ? "" : first(base); }
+      show();
+      try {
+        if (col === base && (base < 0 || dir === first(base))) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, dir + " " + names[col]);
+      } catch (e) { /* no storage: the order holds until the page loads again */ }
+    });
+  });
+  var kept = null;
+  try { kept = /^(ascending|descending) (.+)$/.exec(sessionStorage.getItem(key) || ""); } catch (e) { /* see above */ }
+  // kept by name: the position differs, because the tick column of the hosts is not always there
+  if (kept && names.indexOf(kept[2]) >= 0) { col = names.indexOf(kept[2]); dir = kept[1]; }
+  show();
+});
 // <select data-autosubmit> submits its form on change (no inline handlers: CSP)
 document.querySelectorAll("select[data-autosubmit]").forEach(function (s) {
   s.addEventListener("change", function () { if (s.form) s.form.submit(); });
@@ -137,7 +202,7 @@ document.querySelectorAll("input[data-checkall]").forEach(function (all) {
     form.classList.add("js");
     var q = form.querySelector("[data-mh-q]"), rows = form.querySelectorAll(".mh-row"), count = form.querySelector("[data-mh-count]");
     var chips = form.querySelector("[data-mh-chips]"), save = form.querySelector("[data-mh-save]"), hint = form.querySelector("[data-mh-hint]");
-    var total = rows.length;
+    var total = rows.length, one = form.dataset.one || "host", many = form.dataset.many || "hosts";
     function picked() { return Array.prototype.filter.call(rows, function (r) { return r.querySelector("input").checked; }); }
     function update() {
       var scope = (form.querySelector('input[name="scope"]:checked') || {}).value;
@@ -160,7 +225,7 @@ document.querySelectorAll("input[data-checkall]").forEach(function (all) {
       if (p.length > 8) { var s = document.createElement("span"); s.textContent = "+" + (p.length - 8) + " more"; chips.appendChild(s); }
       var n = scope === "hosts" ? p.length : total;
       save.disabled = scope === "hosts" && !p.length;
-      save.textContent = scope === "hosts" && !p.length ? "Choose at least one host" : scope === "hosts" ? "Save mark for " + n + " host" + (n === 1 ? "" : "s") : "Save mark for all hosts";
+      save.textContent = scope === "hosts" && !p.length ? "Choose at least one " + one : scope === "hosts" ? "Save mark for " + n + " " + (n === 1 ? one : many) : "Save mark for all " + many;
     }
     form.addEventListener("change", update);
     q.addEventListener("input", update);
@@ -173,3 +238,23 @@ document.querySelectorAll("input[data-checkall]").forEach(function (all) {
     update();
   });
 })();
+// link from the large window of the current state to the form for a new mark
+if (location.hash === "#mark") { var mark = document.getElementById("mark"); if (mark) { mark.open = true; mark.scrollIntoView(); } }
+// evidence of an entry: open and close the row below it, copy the text
+document.addEventListener("click", function (e) {
+  var b = e.target.closest(".evb"), c = e.target.closest("[data-copy]");
+  if (b) {
+    var row = document.getElementById(b.getAttribute("aria-controls"));
+    row.hidden = !row.hidden;
+    b.setAttribute("aria-expanded", String(!row.hidden));
+    b.closest("tr").classList.toggle("evopen", !row.hidden);
+  } else if (c) {
+    var pre = c.closest(".ev").querySelector("pre");
+    var said = function (t) { c.textContent = t; setTimeout(function () { c.textContent = "Copy"; }, 1500); };
+    var pick = function () {                           // no clipboard without HTTPS: select the text instead
+      var s = window.getSelection(); s.removeAllRanges(); var r = document.createRange(); r.selectNodeContents(pre); s.addRange(r); said("Selected");
+    };
+    if (navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(function () { said("Copied"); }, pick);
+    else pick();
+  }
+});

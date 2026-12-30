@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 from html import escape as e
 from pathlib import Path
+from urllib.parse import quote
 
 import yaml
 import sys as _sys
@@ -206,6 +207,15 @@ def why(fid: str, entry: str, ip: str | None, cur: dict) -> str:
                     "NWATCH-054": f"{x.get('sign')}" + (f", build {x['build']}" if x.get("build") else "")
                                   + (f", {x['date']}" if x.get("date") else "")
                                   + (f" (host name {x['name']})" if x.get("name") else "")}[fid]
+    if entry.startswith("SYSVOL: "):
+        if re.search(r" – not read(?:able for the audit account|, larger than \d+ MB)|^SYSVOL: search not finished", entry):
+            return "nobody looked in there – this is no all-clear"
+        return ("the file holds an encrypted password whose key Microsoft published: every domain user can read it in clear text"
+                if fid == "NWATCH-055" else "every domain user can read this file · the password itself is masked and was not stored")
+    if fid == "NWATCH-057":
+        return "every device in the network can ask for a ticket of this account and guess the password offline"
+    if fid == "NWATCH-059":
+        return "every domain user can read this field"
     if fid == "NWATCH-026":
         return "the name wpad resolves in DNS"
     if port:
@@ -240,7 +250,7 @@ def gauge(v: int) -> str:
             '<text x="24" y="175">0</text><text x="141" y="18">50</text><text x="252" y="175">100</text></svg>')
 
 
-def checks_box(sm: dict, fmap: dict, titles: dict, turned: tuple[list, list]) -> str:
+def checks_box(sm: dict, fmap: dict, titles: dict, turned: tuple[list, list], fresh: list | None = None) -> str:
     """Next to the score, always: how many checks are active, what is switched off (reason, who, when) and what was open."""
     offs = [fmap[x] for x in sm["off"] if x in fmap]
     was = [f for f in offs if selection.shown(f) == "OFF_OPEN"]
@@ -255,6 +265,9 @@ def checks_box(sm: dict, fmap: dict, titles: dict, turned: tuple[list, list]) ->
         out += (f'<div class="rl-warn">{n} open finding{"s belong" if n != 1 else " belongs"} to {"" if n != 1 else "a "}switched-off '
                 f'check{"s" if n != 1 else ""} and {"are" if n != 1 else "is"} not counted. Not counted does not mean fixed.</div>')
     less, more = turned
+    if fresh:
+        out += (f'<div class="mut" style="font-size:12.5px">{len(fresh)} check{"s are" if len(fresh) != 1 else " is"} new in this version of n8watch ('
+                + ", ".join(x[-3:] for x in fresh) + '). They can raise the score although nothing changed in the network.</div>')
     if less or more:
         out += ('<div class="mut" style="font-size:12.5px">The selection of the checks changed since the previous run ('
                 + ", ".join([f"−{x[-3:]}" for x in less] + [f"+{x[-3:]}" for x in more])
@@ -376,6 +389,14 @@ def _ipsort(xs):
     return sorted(xs, key=lambda x: ipaddress.ip_address(x))
 
 
+def _ipkey(ip) -> int:
+    """Address as a number for sorting and range filters; -1 without a valid address."""
+    try:
+        return int(ipaddress.ip_address(ip))
+    except ValueError:
+        return -1
+
+
 CSS = r"""
 :root{--bg-fade:rgba(10,14,22,.85);--bg:#0a0e16;--panel:#111726;--panel-2:#0d1320;--line:#1d2840;--ink:#d8e2f0;--muted:#76859e;--muted-2:#566479;
 --crit:#ff465a;--high:#ff9d3c;--med:#ffd23f;--info:#57b8ff;--err:#9575e6;--accent:#56e0bf;
@@ -465,9 +486,13 @@ td.meth{color:var(--muted);font-size:12px;max-width:380px}
 .tile .tt{font-size:11.5px;line-height:1.3;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tile .ts{font-family:var(--mono);font-size:10px;color:var(--sev);margin-top:4px;letter-spacing:.06em;text-transform:uppercase}
 .tile.reg{box-shadow:0 0 0 1px var(--crit)}
-/* two fixed rows: chips, then search / group / count – opening the detail panel no longer moves the search box */
-.filters .fchips,.filters .fctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 100%;min-width:0}
-.filters #ftSearch{margin-left:0;min-width:160px;flex:0 1 340px}#fGrp{max-width:260px;text-overflow:ellipsis}
+/* same bar as on the Hosts page of the console; the search comes first, so opening the detail panel does not move it */
+#fbar{gap:8px;padding:10px;margin:0 0 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2)}
+#fbar .search{font:13px var(--sans);padding:8px 11px;margin-left:0;background:var(--bg)}
+#fbar #ftSearch{min-width:180px;flex:0 1 260px}#fbar #fGrp{min-width:0;max-width:200px;text-overflow:ellipsis}
+#fbar .chip,.hst .chip{font:500 12px var(--sans);padding:6px 11px;background:none;color:var(--muted)}#fbar .chip.on,.hst .chip.on{color:var(--ink);background:rgba(128,140,160,.16)}
+#fbar .chip .n,.hst .chip .n{color:inherit;font-size:12px}
+.fsep{width:1px;height:22px;background:var(--line);margin:0 4px}.fend{margin-left:auto;display:flex;align-items:center;gap:10px}
 #raster,.tg{scroll-margin-top:120px}
 .search.sel.act{border-color:var(--accent);color:var(--accent)}
 .topbar .logo{display:block;height:30px;width:auto;flex:none}
@@ -551,7 +576,7 @@ main.wide{max-width:1720px}
 .foot{margin-top:36px;font-family:var(--mono);font-size:11.5px;color:var(--muted-2);border-top:1px dashed var(--line);padding-top:14px}
 tr.hide{display:none}
 
-.filters.sticky{position:sticky;top:57px;z-index:6;background:linear-gradient(var(--bg) 80%,transparent);padding:10px 0 12px;margin:0}
+.filters.sticky{position:sticky;top:57px;z-index:6}
 .chip .n{color:var(--muted-2);font-size:10.5px}
 select.sel{min-width:0;margin-left:0;flex:none;appearance:auto}
 h2 .hint{font-size:10px;letter-spacing:.08em;text-transform:none;color:var(--muted-2);font-weight:400}
@@ -595,7 +620,7 @@ flex-direction:column;background:var(--panel-2);border:1px solid var(--line);bor
 .dev{border:1px solid var(--line);border-left:3px solid var(--sev);border-radius:10px;background:var(--panel);padding:11px 13px}
 .dev.new{--sev:var(--crit)}
 .dev .dt{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;font-family:var(--mono);font-size:13px}
-.dev .dt .ip{color:var(--accent)}.dev .dt .nm{color:var(--ink)}
+.dev .dt .ip{color:var(--accent)}.dev .dt .nm{color:var(--ink);min-width:0;overflow-wrap:anywhere}
 .dev .os{font-family:var(--mono);font-size:11px;color:var(--muted-2);margin-top:2px}
 .dev .w{font-size:12.5px;margin-top:8px;line-height:1.5}
 .dev .w b{font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2);font-weight:500;display:block;margin-bottom:2px}
@@ -616,10 +641,24 @@ flex-direction:column;background:var(--panel-2);border:1px solid var(--line);bor
 .hchips .hl{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2);min-width:42px}
 .hchips .chip.mode{border-style:dashed;color:var(--accent)}
 #ht th{top:var(--hthtop,110px)}
+#ht td a{color:var(--ink);text-decoration:none}#ht td a:hover{color:var(--accent);text-decoration:underline}
+.hst{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 60%}.chip .c.ring{box-shadow:0 0 0 2px var(--panel-2),0 0 0 3px currentColor}
+.hseg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-left:auto}
+.hseg button{font:12px var(--mono);padding:6px 12px;border:0;color:var(--muted);background:var(--panel-2);cursor:pointer}
+.hseg button.on{color:var(--ink);background:rgba(128,140,160,.2);font-weight:600}
+.hfid{font:600 9.5px var(--mono);border-radius:4px;padding:1px 5px;margin:0 3px 3px 0;display:inline-block;color:var(--sev);background:color-mix(in srgb,var(--sev) 15%,transparent)}
+.hfid.rev{outline:1px dashed var(--high)}.hfid.rvd{text-decoration:line-through;color:var(--info);background:none;border:1px solid}.hfid.acc{color:var(--muted);background:none;border:1px solid}
+.hsum,.hwhen{display:block;font:10.5px/1.5 var(--mono);color:var(--muted)}
+#ht.tiles,#ht.tiles tbody{display:block}#ht.tiles thead{display:none}
+#ht.tiles tbody{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:6px}
+#ht.tiles tbody tr:not(.hide){display:flex;flex-direction:column;gap:3px;border:1px solid var(--line);border-left:3px solid var(--muted-2);border-radius:8px;background:var(--panel);padding:8px 10px}
+#ht.tiles tbody tr[data-st*=" clean "]:not(.hide){border-left-color:var(--accent)}#ht.tiles tbody tr[data-st*=" review "]:not(.hide){border-left-color:var(--high)}#ht.tiles tbody tr[data-st*=" open "]:not(.hide){border-left-color:var(--crit)}
+#ht.tiles td{padding:0;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ht.tiles td.hfs{white-space:normal}#ht.tiles td.hfs~td{display:none}
+#ht.tiles tr.hvrow{grid-column:1/-1}
 table:not(#ft):not(#ht) th{position:static}
 #ht tbody tr.hide{display:none}
 #ht{table-layout:fixed}
-#ht th:nth-child(1){width:120px}#ht th:nth-child(2){width:15%}#ht th:nth-child(3){width:20%}#ht th:nth-child(5){width:190px}
+#ht:has(.hfs) th:nth-child(4){width:18%}#ht th:nth-child(1){width:120px}#ht th:nth-child(2){width:15%}#ht th:nth-child(3){width:20%}#ht th:nth-child(5){width:190px}
 #ht td{overflow:hidden;text-overflow:ellipsis}
 #ht td:nth-child(2),#ht td:nth-child(3){white-space:nowrap}
 #ht td:nth-child(4){white-space:normal;overflow-wrap:anywhere;line-height:1.6}
@@ -658,9 +697,7 @@ JS = r"""
  const $=id=>document.getElementById(id);
  const rows=[...document.querySelectorAll('#ft tbody tr')], tiles=[...document.querySelectorAll('.tile')];
  let cur='all', q='', cat='', grp='', sel=null, tab='f';
- function ok(el){ const s=el.dataset.s;
-   const okS = cur==='all' || (cur==='CHG'?el.dataset.c==='1' : cur==='REG'?el.dataset.r==='1'
-     : cur==='NC'?['NOT_CHECKED','MANUAL','ERROR','None','OFF','OFF_OPEN'].includes(s) : cur==='OFF'?s.startsWith('OFF') : s===cur);
+ function ok(el){ const okS = el.dataset.fl.includes(' '+cur+' ');
    const okC = (!cat || el.dataset.cat===cat) && (!grp || el.dataset.grp===grp);
    const r = document.getElementById('f-'+el.dataset.id);
    const okQ = !q || (r && r.dataset.q.includes(q));
@@ -669,7 +706,14 @@ JS = r"""
    tiles.forEach(t=>t.classList.toggle('hide',!ok(t)));
    document.querySelectorAll('.tg').forEach(g=>g.classList.toggle('hide',!g.querySelector('.tile:not(.hide)')));
    $('ftCount').textContent=n+' / '+rows.length; }
- document.querySelectorAll('#fbar .chip').forEach(b=>b.onclick=()=>{ document.querySelectorAll('#fbar .chip').forEach(x=>x.classList.remove('on')); b.classList.add('on'); cur=b.dataset.f; apply(); });
+ document.querySelectorAll('#fbar .chip').forEach(b=>b.onclick=()=>{ document.querySelectorAll('#fbar .chip').forEach(x=>{ x.classList.toggle('on',x===b); x.setAttribute('aria-pressed',x===b); }); cur=b.dataset.f; apply(); });
+ // list: the table of the findings takes the place of the tiles; tiles: it goes back to its own block (also a hidden one)
+ const box=$('ftBox'), home=document.createComment('findings'), fh=$('findings'); box.before(home);
+ function setOv(list){ $('tiles').hidden=list; fh.style.display=list?'none':''; list?$('tiles').after(box):home.after(box);
+   [['ovList',list],['ovTiles',!list]].forEach(([i,x])=>{ $(i).classList.toggle('on',x); $(i).setAttribute('aria-pressed',x); });
+   try{localStorage.setItem('nw-overview',list?'list':'tiles')}catch(e){} }
+ $('ovList').onclick=()=>setOv(true); $('ovTiles').onclick=()=>setOv(false);
+ try{ if(localStorage.getItem('nw-overview')==='list') setOv(true); }catch(e){}
  // ---- sorting: click a column header (up/down, third click = catalogue order) ----
  const RANK={OPEN:0,REVIEW:1,ERROR:2,NOT_VALIDATED:3,MANUAL:4,NOT_CHECKED:5,OFF:5,OFF_OPEN:5,INFO:6,RESOLVED:7,ELSEWHERE:4};
  const tb=document.querySelector('#ft tbody'); let sk=null, sd=1;
@@ -707,9 +751,8 @@ JS = r"""
      if(a==='ok') out+=`<span class="nb ok" title="${esc(mid)}">accepted${st.due?' until '+dfmt(st.due):''}</span>`;
      else if(a==='expired') out+=`<span class="nb" title="${esc(mid)}">acceptance expired ${dfmt(st.due)}</span>`; }
    return out; }
- function mitiHtml(f){
-   if(!f.mi.length) return '<div class="fv" style="color:var(--muted)">No fix is defined for this finding (catalog/mitigations.yaml).</div>';
-   return f.mi.map(mid=>{ const m=P.m[mid]||{}; const st=m.st||{};
+ // One fix in parts; the panel puts them below each other, the large window of the console next to each other.
+ function miti(mid){ const m=P.m[mid]||{}; const st=m.st||{};
      const fs=(m.findings||[]).map(id=>[id,P.f[id]]).filter(x=>x[1]);
      const open=fs.filter(([,x])=>['OPEN','REVIEW'].includes(x.s));
      const nNow=fs.reduce((a,[,x])=>a+(['OPEN','REVIEW'].includes(x.s)?x.na:0),0);
@@ -721,18 +764,26 @@ JS = r"""
      if(st.status==='in_progress' && st.due && st.due < P.today) warn+=`<div class="fv risk">Target date ${dfmt(st.due)} passed.</div>`;
      const prog = nPrev===null ? `${nNow} affected entries` :
        `${nNow} affected entries · ${P.pl}: ${nPrev}` + (nNow<nPrev?` · <span style="color:var(--accent)">−${nPrev-nNow}</span>`:nNow>nPrev?` · <span style="color:var(--crit)">+${nNow-nPrev}</span>`:'');
-     return `<div class="miti">
-       <div class="mh"><span class="mid">${esc(mid)}</span><span class="b" style="--sev:var(${stc})">${esc(stt)}</span>${m.effort?`<span class="b" style="--sev:var(--muted-2)">${esc(EFF[m.effort]||m.effort)}</span>`:''}</div>
+     return {m, warn, prog,
+       tags:`<span class="mid">${esc(mid)}</span><span class="b" style="--sev:var(${stc})">${esc(stt)}</span>${m.effort?`<span class="b" style="--sev:var(--muted-2)">${esc(EFF[m.effort]||m.effort)}</span>`:''}`,
+       fixLabel:`Fixes (${fs.length}) – ${open.length} open${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length?` · ${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length} not checked automatically`:''}`,
+       fixes:`<div class="mf">${fs.map(([id,x])=>{const [t,v]=sv(x.s); return `<a href="#f-${esc(id)}" data-jump="${esc(id)}" class="mfi${id===sel?' cur':''}" style="--sev:var(${v})"><span class="mfid">${esc(id.replace('NWATCH-',''))}</span>${esc(x.t)}<span class="mfs">${t}${x.na?' · '+x.na:''}</span></a>`;}).join('')}</div>`,
+       plan:(st.status||st.owner||st.due||st.ticket||st.note)?`<div class="fv mplan">${st.owner?`<span>Owner: ${esc(st.owner)}</span>`:''}${st.due?`<span>${st.status==='accepted'?'Accepted until':'Target'}: ${dfmt(st.due)}</span>`:''}${st.date?`<span>Updated: ${dfmt(st.date)}</span>`:''}${st.ticket?(/^https?:\/\//i.test(st.ticket)?`<span><a href="${esc(st.ticket)}" target="_blank" rel="noopener noreferrer">Ticket ↗</a></span>`:`<span>Ticket: ${esc(st.ticket)}</span>`):''}${st.note?`<div style="margin-top:4px">${esc(st.note)}</div>`:''}</div>`
+         :`<div class="fv" style="color:var(--muted)">No entry yet – maintain it in /etc/n8watch/mitigations.yaml under ${esc(mid)}.</div>`,
+       check:m.check?`<div class="cmd"><code>${esc(m.check)}</code><button class="copy" data-c="${esc(m.check)}">copy</button></div>`:''}; }
+ function mitiHtml(f){
+   if(!f.mi.length) return '<div class="fv" style="color:var(--muted)">No fix is defined for this finding (catalog/mitigations.yaml).</div>';
+   return f.mi.map(mid=>{ const x=miti(mid), m=x.m; return `<div class="miti">
+       <div class="mh">${x.tags}</div>
        <h4>${esc(m.title||mid)}</h4>
        ${m.where?`<div class="os">${esc(m.where)}</div>`:''}
-       ${warn}
-       <div><div class="fl">Fixes (${fs.length}) – ${open.length} open${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length?` · ${fs.filter(([,x])=>['MANUAL','NOT_CHECKED','ERROR','OFF','OFF_OPEN'].includes(x.s)).length} not checked automatically`:''}</div><div class="mf">${fs.map(([id,x])=>{const [t,v]=sv(x.s); return `<a href="#f-${esc(id)}" data-jump="${esc(id)}" class="mfi${id===sel?' cur':''}" style="--sev:var(${v})"><span class="mfid">${esc(id.replace('NWATCH-',''))}</span>${esc(x.t)}<span class="mfs">${t}${x.na?' · '+x.na:''}</span></a>`;}).join('')}</div></div>
-       <div><div class="fl">Progress according to the scan</div><div class="fv">${prog}</div></div>
-       ${(st.status||st.owner||st.due||st.ticket||st.note)?`<div><div class="fl">Planning</div><div class="fv mplan">${st.owner?`<span>Owner: ${esc(st.owner)}</span>`:''}${st.due?`<span>${st.status==='accepted'?'Accepted until':'Target'}: ${dfmt(st.due)}</span>`:''}${st.date?`<span>Updated: ${dfmt(st.date)}</span>`:''}${st.ticket?(/^https?:\/\//i.test(st.ticket)?`<span><a href="${esc(st.ticket)}" target="_blank" rel="noopener noreferrer">Ticket ↗</a></span>`:`<span>Ticket: ${esc(st.ticket)}</span>`):''}${st.note?`<div style="margin-top:4px">${esc(st.note)}</div>`:''}</div></div>`
-         :`<div><div class="fl">Planning</div><div class="fv" style="color:var(--muted)">No entry yet – maintain it in /etc/n8watch/mitigations.yaml under ${esc(mid)}.</div></div>`}
+       ${x.warn}
+       <div><div class="fl">${x.fixLabel}</div>${x.fixes}</div>
+       <div><div class="fl">Progress according to the scan</div><div class="fv">${x.prog}</div></div>
+       <div><div class="fl">Planning</div>${x.plan}</div>
        ${m.before?`<div><div class="fl">Check before</div><div class="fv">${esc(m.before)}</div></div>`:''}
-       ${(m.steps||[]).length?`<div><div class="fl">Steps</div><ol class="msteps">${m.steps.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></div>`:''}
-       ${m.check?`<div><div class="fl">Verify</div><div class="cmd"><code>${esc(m.check)}</code><button class="copy" data-c="${esc(m.check)}">copy</button></div></div>`:''}
+       ${(m.steps||[]).length?`<div><div class="fl">Steps</div><ol class="msteps">${m.steps.map(s=>`<li>${esc(s)}</li>`).join('')}</ol></div>`:''}
+       ${x.check?`<div><div class="fl">Verify</div>${x.check}</div>`:''}
      </div>`; }).join('');
  }
  // Panel
@@ -773,7 +824,7 @@ JS = r"""
      if(ips.length) h+=`<div><div class="fl">IP list (${ips.length})</div><div class="cmd"><code>${esc(ips.join('\n'))}</code><button class="copy" id="dCopy">copy</button></div></div>`;
      h+='<div id="devs" style="display:grid;gap:10px">'+f.d.map(x=>{
        const hh=P.h[x.ip]||{}; const port=(x.e.match(/^\d{1,3}(?:\.\d{1,3}){3}:(\d+)/)||[])[1];
-       return `<div class="dev ${x.n?'new':''}" style="--sev:var(${sc})" data-q="${esc((x.e+' '+(hh.name||'')+' '+(hh.os||'')+' '+x.w).toLowerCase())}">
+       return `<div class="dev ${x.n?'new':''}" style="--sev:var(${sc})" data-e="${esc(x.e)}" data-q="${esc((x.e+' '+(hh.name||'')+' '+(hh.os||'')+' '+x.w).toLowerCase())}">
          <div class="dt">${x.ip?`<span class="ip">${esc(x.ip)}${port?':'+port:''}</span>`:''}<span class="nm">${esc(hh.name||(!x.ip?x.e:''))}</span>${x.n?'<span class="nb">new</span>':''}</div>
          ${hh.os?`<div class="os">${esc(hh.os)}</div>`:''}
          <div class="w"><b>Why affected</b>${esc(x.w||f.m||'see method')}</div>
@@ -786,6 +837,7 @@ JS = r"""
    document.querySelectorAll('#dBody [data-jump]').forEach(a=>a.onclick=ev=>{ev.preventDefault(); const r=document.getElementById('f-'+a.dataset.jump); open(a.dataset.jump,'m'); if(r) r.scrollIntoView({block:'nearest'});});
    document.querySelectorAll('#dBody .copy[data-c]').forEach(b=>b.onclick=()=>navigator.clipboard&&navigator.clipboard.writeText(b.dataset.c).then(()=>{b.textContent='copied';setTimeout(()=>b.textContent='copy',1200);}));
    const c=$('dCopy'); if(c) c.onclick=()=>navigator.clipboard&&navigator.clipboard.writeText([...new Set(f.d.map(x=>x.ip).filter(Boolean))].join('\n')).then(()=>{c.textContent='copied';setTimeout(()=>c.textContent='copy',1200);});
+   document.dispatchEvent(new Event('n8panel'));      // the console adds its buttons (static/window.js)
    const ds=$('dSearch'); if(ds) ds.oninput=e=>{const v=e.target.value.toLowerCase(); document.querySelectorAll('#devs .dev').forEach(d=>d.style.display=d.dataset.q.includes(v)?'':'none');};
  }
  // ---- history (host × run or finding × run) ----
@@ -807,6 +859,7 @@ JS = r"""
  function open(id,t){ sel=id; if(t) tab=t; $('work').classList.add('open'); document.querySelector('main').classList.add('dockopen');
    rows.forEach(r=>r.classList.toggle('sel',r.dataset.id===id)); tiles.forEach(x=>x.classList.toggle('sel',x.dataset.id===id)); render(); }
  function close(){ $('work').classList.remove('open'); document.querySelector('main').classList.remove('dockopen'); sel=null; rows.forEach(r=>r.classList.remove('sel')); tiles.forEach(x=>x.classList.remove('sel')); }
+ window.n8panel={P,esc,sv,miti,mitiHtml,hvTable,open,sel:()=>sel,tab:()=>tab};      // for the large window of the console
  rows.forEach(r=>r.addEventListener('click',ev=>{ if(ev.target.closest('summary,details')) return; open(r.dataset.id); }));
  tiles.forEach(t=>t.onclick=ev=>{ ev.preventDefault(); open(t.dataset.id); });
  $('tabF').onclick=()=>{tab='f'; render();}; $('tabG').onclick=()=>{tab='g'; render();}; $('tabM').onclick=()=>{tab='m'; render();}; $('tabV').onclick=()=>{tab='v'; render();};
@@ -827,15 +880,15 @@ JS = r"""
  // IP ranges as CIDR (10.80.0.0/25) or span (10.80.0.10-50 or a.b.c.d-e.f.g.h).
  const hrows=[...document.querySelectorAll('#ht tbody tr')];
  // click on a host row: show/hide the history of all findings of this device below it
- hrows.forEach(r=>{ r.style.cursor='pointer'; r.addEventListener('click',()=>{
+ hrows.forEach(r=>{ r.style.cursor='pointer'; r.addEventListener('click',ev=>{ if(ev.target.closest('a')) return;
    const nx=r.nextElementSibling; if(nx&&nx.classList.contains('hvrow')){ nx.remove(); r.classList.remove('sel'); return; }
-   const hv=P.hv||{}; const ip=r.dataset.addr||r.cells[0].textContent.trim(); const k=(hv.ip||{})[ip]; const fs=((hv.h||{})[k]||[]).slice()
+   const hv=P.hv||{}; const ip=r.dataset.addr||r.cells[0].textContent.trim(); const k=r.dataset.key||(hv.ip||{})[ip]; const fs=((hv.h||{})[k]||[]).slice()
      .sort((a,b)=>('OPIBNX'.indexOf(a[1].slice(-1)))-('OPIBNX'.indexOf(b[1].slice(-1))));
    const tr=document.createElement('tr'); tr.className='hvrow';
    tr.innerHTML=`<td colspan="${r.cells.length}">`+(fs.length?hvTable(hv.runs, fs.map(([fid,seq])=>[fid.replace('NWATCH-',''), ((P.f[fid]||{}).cat||'')+' – '+((P.f[fid]||{}).t||''), seq]), 'Finding')
      :'<div class="mut" style="padding:6px 0">This device was not affected by any finding in the stored runs.</div>')+'</td>';
    r.after(tr); r.classList.add('sel'); }); });
- const hsel={net:new Set(),os:new Set(),port:new Set(),new:new Set()}; let hAll=true;
+ const hsel={net:new Set(),os:new Set(),port:new Set(),new:new Set()}; let hAll=true, hst='all';
  const ipn=s=>{const p=s.split('.').map(Number); return p.length===4&&p.every(x=>x>=0&&x<256)?((p[0]*256+p[1])*256+p[2])*256+p[3]:null;};
  function rng(t){ let m=t.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/);
    if(m){const b=ipn(m[1]),l=+m[2]; if(b===null||l>32) return null; const sz=2**(32-l), lo=Math.floor(b/sz)*sz; return [lo,lo+sz-1];}
@@ -847,19 +900,23 @@ JS = r"""
    document.querySelectorAll('#ht tr.hvrow').forEach(x=>x.remove()); hrows.forEach(r=>r.classList.remove('sel'));
    hrows.forEach(r=>{
      const ports=[...hsel.port], hasP=p=>r.dataset.p.includes(','+p+',');
-     const v= terms.every(t=>termOk(r,t))
+     const v= (!r.dataset.st || r.dataset.st.includes(' '+hst+' ')) && terms.every(t=>termOk(r,t))
        && (!hsel.net.size || hsel.net.has(r.dataset.net))
        && (!hsel.os.size || hsel.os.has(r.dataset.os))
        && (!ports.length || (hAll ? ports.every(hasP) : ports.some(hasP)))
        && (!hsel.new.size || r.dataset.new==='1');
      r.classList.toggle('hide',!v); n+=v; });
-   const act=Object.values(hsel).reduce((a,s)=>a+s.size,0)+terms.length;
+   const act=Object.values(hsel).reduce((a,s)=>a+s.size,0)+terms.length+(hst==='all'?0:1);
    $('hCount').textContent=n+' / '+hrows.length+(act?` · ${act} filters active`:''); $('hEmpty').style.display=n?'none':'block'; }
  if($('hSearch')){ $('hSearch').oninput=happly;
    document.querySelectorAll('#hbar .chip[data-g]').forEach(b=>b.onclick=()=>{ const g=hsel[b.dataset.g], v=b.dataset.v;
      g.has(v)?g.delete(v):g.add(v); b.classList.toggle('on',g.has(v)); happly(); });
+   const setSt=v=>{ hst=v; document.querySelectorAll('#hbar .chip[data-st]').forEach(b=>{ const on=b.dataset.st===v; b.classList.toggle('on',on); b.setAttribute('aria-pressed',on); }); };
+   document.querySelectorAll('#hbar .chip[data-st]').forEach(b=>b.onclick=()=>{ setSt(b.dataset.st); happly(); });
+   const tiles=on=>{ $('ht').classList.toggle('tiles',on); [['hList',!on],['hTiles',on]].forEach(([i,x])=>{ $(i).classList.toggle('on',x); $(i).setAttribute('aria-pressed',x); }); };
+   if($('hTiles')){ $('hTiles').onclick=()=>tiles(true); $('hList').onclick=()=>tiles(false); }
    $('hMode').onclick=()=>{ hAll=!hAll; $('hMode').textContent=hAll?'all':'any'; happly(); };
-   $('hReset').onclick=()=>{ Object.values(hsel).forEach(s=>s.clear()); $('hSearch').value='';
+   $('hReset').onclick=()=>{ Object.values(hsel).forEach(s=>s.clear()); $('hSearch').value=''; setSt('all');
      document.querySelectorAll('#hbar .chip[data-g]').forEach(b=>b.classList.remove('on')); happly(); };
    happly(); }
  function thtop(){ const tb=document.querySelector('.topbar').offsetHeight, fb=$('fbar').offsetHeight;
@@ -904,6 +961,48 @@ VIEW_BLOCKS = (("groups", "Groups with top drivers"), ("nums", "Key numbers"), (
                ("mssql", "MSSQL instances · EPA"), ("runs", "History and runs"), ("hosts", "Host inventory"))
 
 
+# filters of the console for hosts (Hosts page, host inventory of the current state): key, label, colour
+HOST_FILTERS = (("all", "All", ""), ("open", "Open", "#ff465a"), ("crit", "Critical", "#ff465a"), ("review", "Review", "#ff9d3c"),
+                ("clean", "Clean", "#56e0bf"), ("new", "New", "#57b8ff"), ("rc", "↻ Re-checked", "#57b8ff"), ("gone", "◌ Not seen", "#76859e"),
+                ("long", "Not seen > {days} d", "#76859e"), ("retired", "Removed", "#566479"))
+
+
+SEV_VAR = {"critical": "--crit", "high": "--high", "medium": "--med", "low": "--accent"}
+
+
+def host_bar(rows: list[dict], days: int) -> str:
+    """Filter by state with counts, and list or tiles – as on the Hosts page of the console."""
+    out = ['<span class="hst" role="group" aria-label="State">']
+    for k, label, col in HOST_FILTERS:
+        dot = f'<i class="c{" ring" if k == "crit" else ""}" style="background:{col};color:{col}"></i>' if col else ""
+        out.append(f'<button type="button" class="chip{" on" if k == "all" else ""}" data-st="{k}" aria-pressed="{"true" if k == "all" else "false"}">'
+                   f'{dot}{e(label.replace("{days}", str(days)))} <span class="n">{sum(1 for h in rows if k in h["flags"])}</span></button>')
+    return "".join(out) + ('</span><span class="hseg" role="group" aria-label="View"><button type="button" class="on" id="hList" aria-pressed="true">☰ List</button>'
+                           '<button type="button" id="hTiles" aria-pressed="false">▦ Tiles</button></span>')
+
+
+def host_cells(h: dict) -> str:
+    """Findings, points and time of the last check of a host (console only)."""
+    tags = []
+    for x in h["items"]:
+        if x["status"] not in ("OPEN", "REVIEW"):
+            continue
+        mk = x.get("mark") or {}
+        cls = "rvd" if mk.get("kind") == "reviewed" else "acc" if mk else "rev" if x["status"] == "REVIEW" else ""
+        tip = f'{x["fid"]} {x["title"]}' + (f' – {"reviewed" if cls == "rvd" else "risk accepted"}: {mk.get("reason", "")}' if mk else "")
+        tags.append(f'<span class="hfid {cls}" style="--sev:var({SEV_VAR.get(x["sev"], "--info")})" title="{e(tip)}">{"⚑" if cls == "acc" else ""}{e(x["fid"][-3:])}</span>')
+    st = " · ".join([f'{h["n_open"]} open'] * bool(h["n_open"]) + [f'{h["n_review"]} review'] * bool(h["n_review"]))
+    if h["retired"]:
+        when = f'removed {_fmt_ts(h["retired"]["created_at"])[:10]}'
+    elif not h["seen_now"]:
+        when = f'seen {(h["last_seen"] or "–")[:10]}' + (" · last known state" if h["n_open"] or h["n_review"] else "")
+    else:
+        when = ("↻ " + _fmt_ts(h["checked"])) if h["rc"] else ""
+    return (f'<td class="hfs">{"".join(tags)}<span class="hsum" style="color:var({"--crit" if h["n_open"] else "--high" if h["n_review"] else "--muted"})">'
+            f'{st or ("clean" if h["seen_now"] and not h["retired"] else "")}{" · +" + str(h["pts"]) if h["pts"] else ""}</span>'
+            + (f'<span class="hwhen">{e(when)}</span>' if when else "") + '</td>')
+
+
 def in_nets(ip: str | None, nets: list) -> bool:
     """Is the address in one of the networks? No networks = no limit; an entry without an address (domain-wide) always counts."""
     if not nets or not ip:
@@ -916,7 +1015,7 @@ def in_nets(ip: str | None, nets: list) -> bool:
 
 
 def _entry_in(x: str, nets: list) -> bool:
-    m = None if x.startswith("AD: ") else IP_RE.search(x)      # text from AD is no address
+    m = None if x.startswith(changes.NO_ADDR) else IP_RE.search(x)      # text from AD is no address
     return in_nets(m.group(0) if m else None, nets)
 
 
@@ -959,7 +1058,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     """live (optional, e.g. from a web console): the report shows a merged current state instead of one run.
     {"as_of", "base", "rechecks": [str], "prev_label", "rc": {fid: [str]}, "links": [(label, href)],
     "nav": str (menu of the console as HTML, instead of links),
-    "version": str (shown in the footer),
+    "version": str (shown in the footer), "hosts": all devices the console knows, with "flags" (keys of HOST_FILTERS), "long_days",
     "view": {"name", "scope" (text), "ids": finding IDs, "nets": [ip_network], "blocks": [keys of VIEW_BLOCKS], "all_url"} – a
     filtered and rearranged page; score, coverage and the box about switched-off checks stay those of the whole network}"""
     live = live or {}
@@ -968,6 +1067,8 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     order = [b["id"] for b in catalog.get("findings", [])]
     turned = (sorted(selection.off_ids(cur) - selection.off_ids(prev)), sorted(selection.off_ids(prev) - selection.off_ids(cur))) \
         if prev and prev.get("findings") else ([], [])
+    known_before = {f["id"] for f in (prev or {}).get("findings", [])}
+    fresh = [f["id"] for f in cur.get("findings", []) if f["id"] not in known_before] if known_before else []
     if turned[0]:
         prev = selection.same_checks(prev, cur)
     cur = {**cur, "findings": [dict(f) for f in cur.get("findings", [])]}
@@ -1090,24 +1191,35 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         for s in ("OPEN", "REVIEW", "INFO", "RESOLVED", *(["ELSEWHERE"] if view else []), "MANUAL", "NOT_CHECKED", "ERROR")) + '</div>')
 
     # ---- filter (applies to grid and table) --------------------------------------
-    FB = ['<div class="filters sticky" id="fbar"><div class="fchips">']
-    for k, lbl, col in (("all", "All", None), ("OPEN", "Open", "--crit"), ("REVIEW", "Review", "--high"),
-                        ("RESOLVED", "No finding", "--accent"), ("INFO", "Info", "--info"), ("ELSEWHERE", "Open elsewhere", "--med"),
-                        ("NC", "Not checked / manual", "--muted-2"), ("OFF", "Switched off", "--muted-2"), ("CHG", "Changes only", "--med"),
-                        ("REG", "Open again", "--crit")):
-        dot = f'<span class="c" style="background:var({col})"></span>' if col else ""
-        n = len(rows) if k == "all" else sum(
-            1 for r in rows if (r["changed"] if k == "CHG" else r["id"] in regress if k == "REG" else
-                                r["f"]["status"] in ("NOT_CHECKED", "MANUAL", "ERROR", None) if k == "NC" else
-                                bool(r["f"].get("off")) if k == "OFF" else r["f"]["status"] == k))
-        if not n and k not in ("all", "OPEN"):
+    def ff(r) -> list[str]:
+        """The filters a finding belongs to – one definition for the numbers in the bar and for the script (data-fl)."""
+        st, act = r["f"]["status"], r["f"]["status"] in ("OPEN", "REVIEW")
+        sev = (sc["findings"].get(r["id"]) or {}).get("severity")
+        return [k for k, ok in (("all", True), (st, st in ("OPEN", "REVIEW", "RESOLVED", "INFO", "ELSEWHERE")), ("CRIT", act and sev == "critical"),
+                                ("NEW", act and r["new"]), ("RC", "re-checked" in tile_note(rc.get(r["id"]) or [])),
+                                ("NC", st in ("NOT_CHECKED", "MANUAL", "ERROR", None) or r["f"].get("off")), ("OFF", r["f"].get("off")),
+                                ("CHG", r["changed"]), ("REG", r["id"] in regress)) if ok]
+    fl = {r["id"]: ff(r) for r in rows}
+    FB = ['<div class="filters sticky" id="fbar"><input type="search" class="search" id="ftSearch" placeholder="Search ID, title, IP, host …" '
+          'aria-label="Search findings" title="Search in ID, title, IP and host name (key /)"><span class="fsep" aria-hidden="true"></span>']
+    for k, lbl, col, always, tip in (
+            ("all", "All", None, 1, ""), ("OPEN", "Open", "--crit", 1, ""), ("CRIT", "Critical", "--crit", 1, "Open or to review, severity critical"),
+            ("REVIEW", "Review", "--high", 1, ""), ("RESOLVED", "No finding", "--accent", 1, ""), ("INFO", "Info", "--info", 0, ""),
+            ("NEW", "New", "--info", 1, "Open or to review with devices or entries that the previous full run did not have"),
+            ("RC", "↻ Re-checked", "--info", bool(live), "Checked again since the last full run"), ("ELSEWHERE", "Open elsewhere", "--med", 0, ""),
+            ("NC", "Not checked / manual", "--muted-2", 0, ""), ("OFF", "Switched off", "--muted-2", 0, ""),
+            ("CHG", "Changes only", "--med", 0, "Everything that differs from the previous full run, also fixed entries"), ("REG", "Open again", "--crit", 0, "")):
+        n = sum(k in x for x in fl.values())
+        if not n and not always:
             continue
-        FB.append(f'<button class="chip {"on" if k == "all" else ""}" data-f="{k}">{dot}{lbl}<span class="n">{n}</span></button>')
-    FB.append('</div><div class="fctl"><input class="search" id="ftSearch" placeholder="search: ID, IP, host … /" '
-              'title="Search in ID, title, IP and host name (key /)">')
-    FB.append('<select class="search sel" id="fGrp" aria-label="Group"><option value="">all groups</option>'
-              + "".join(f'<option value="{e(g["key"])}">{e(g["name"])}</option>' for g in sc["groups"]) + '</select>')
-    FB.append('<span class="mono mut" id="ftCount" style="font-size:11.5px"></span></div></div>')
+        dot = f'<span class="c{" ring" if k == "CRIT" else ""}" style="background:var({col});color:var({col})"></span>' if col else ""
+        FB.append(f'<button type="button" class="chip{" on" if k == "all" else ""}" data-f="{k}" aria-pressed="{"true" if k == "all" else "false"}"'
+                  + (f' title="{e(tip)}"' if tip else "") + f'>{dot}{lbl} <span class="n">{n}</span></button>')
+    FB.append('<span class="fend"><span class="mono mut" id="ftCount" style="font-size:11.5px"></span>'
+              '<select class="search sel" id="fGrp" aria-label="Group"><option value="">all groups</option>'
+              + "".join(f'<option value="{e(g["key"])}">{e(g["name"])}</option>' for g in sc["groups"]) + '</select>'
+              '<span class="hseg" role="group" aria-label="View"><button type="button" id="ovList" aria-pressed="false">☰ List</button>'
+              '<button type="button" class="on" id="ovTiles" aria-pressed="true">▦ Tiles</button></span></span></div>')
 
     # ---- grid -----------------------------------------------------------------
     T = ['<h2 id="raster">Overview</h2>'] + FB + ['<div id="tiles">']
@@ -1118,7 +1230,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         if r["f"]["affected"] and r.get("all", 0) > len(r["f"]["affected"]):
             extra += f' (of {r["all"]})'
         tile_html.setdefault((sc["findings"].get(r["id"]) or {}).get("group", ""), []).append(f'<a class="tile {"reg" if r["id"] in regress else ""}" href="#f-{e(r["id"])}" data-id="{e(r["id"])}" '
-                 f'data-s="{e(str(s))}" data-c="{int(r["changed"])}" data-r="{int(r["id"] in regress)}" data-cat="{e(r["cat"])}" '
+                 f'data-s="{e(str(s))}" data-c="{int(r["changed"])}" data-fl=" {" ".join(fl[r["id"]])} " data-r="{int(r["id"] in regress)}" data-cat="{e(r["cat"])}" '
                  f'data-grp="{e((sc["findings"].get(r["id"]) or {}).get("group", ""))}" '
                  f'style="--sev:var({STATUS_VAR.get(s, "--muted-2")})"><div class="ti"><span>{r["n"]:02d}</span>'
                  f'<span>{e(r["id"])}</span></div><div class="tt">{e(r["cat"])} – {e(r["title"])}</div>'
@@ -1138,7 +1250,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
 
     # ---- findings table ------------------------------------------------------
     FT = ['<h2 id="findings">Findings <span class="hint">click a row for details</span></h2>']
-    FT.append('<div class="tw"><table id="ft"><thead><tr><th data-sk="0">#</th><th data-sk="0">ID</th><th data-sk="1">Finding</th><th data-sk="2">__PREV__</th>'
+    FT.append('<div class="tw" id="ftBox"><table id="ft"><thead><tr><th data-sk="0">#</th><th data-sk="0">ID</th><th data-sk="1">Finding</th><th data-sk="2">__PREV__</th>'
               '<th data-sk="3">Current</th><th data-sk="4">Δ hosts</th><th data-sk="5">Affected</th><th data-sk="6">Severity</th><th data-sk="7">Points</th><th class="meth">Method / note</th></tr></thead><tbody>')
     idm_cur = changes.idents(cur)   # device name: SMB or certificate, no DNS
     smb_all = ((cur.get("nxc") or {}).get("smb")) or {}
@@ -1181,7 +1293,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             meth += "".join(f'<div class="rc">↻ {e(x)}</div>' for x in rc[r["id"]])
         devs = []
         for x in f["affected"]:
-            ips = [] if x.startswith("AD: ") else IP_RE.findall(x)
+            ips = changes.entry_ips(x)
             ip = ips[0] if ips else None
             devs.append({"e": x, "ip": ip, "w": _why(r["id"], x, ip, cur), "n": x in ns})
             if ip and ip not in payload["h"]:
@@ -1203,7 +1315,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
         payload["f"][r["id"]]["sc"] = {k: scf.get(k) for k in ("severity", "points", "calc", "checked")} | {"g": gname.get(scf.get("group"), "")}
         search = " ".join([r["id"], r["cat"], r["title"], *f["affected"],
                            *[payload["h"].get(dv["ip"] or "", {}).get("name", "") for dv in devs]]).lower()
-        FT.append(f'<tr id="f-{e(r["id"])}" data-id="{e(r["id"])}" data-s="{e(str(r["s"]))}" data-c="{int(r["changed"])}" '
+        FT.append(f'<tr id="f-{e(r["id"])}" data-id="{e(r["id"])}" data-s="{e(str(r["s"]))}" data-c="{int(r["changed"])}" data-fl=" {" ".join(fl[r["id"]])} " '
                   f'data-r="{int(r["id"] in regress)}" data-cat="{e(r["cat"])}" data-q="{e(search)}" '
                   f'data-k="{r["n"]}|{e((r["cat"] + " " + r["title"]).lower())}|{e(str(r["prev"]))}|{e(str(r["s"]))}|'
                   f'{len(r["new"]) - len(r["gone"])}|{len(f["affected"])}|{SEV_RANK.get(scf.get("severity"), 9)}|{scf.get("points", -1) if scf.get("checked") else -1}" '
@@ -1290,6 +1402,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     rows_meta = []
     ghost = phantom_ports(hosts_all)
     hosts_all = {ip: h for ip, h in hosts_all.items() if in_nets(ip, nets)}
+    nets_view = nets
     inv = cur.get("inventory") or {}
     # "new": with device history = first seen in this run (name instead of IP, DHCP-proof); otherwise IP comparison with the previous run
     is_new = (lambda ip: (inv.get(ip) or {}).get("new")) if inv else (lambda ip: ip in new_hosts)
@@ -1306,7 +1419,18 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
             pcount[p] = pcount.get(p, 0) + 1
         ncount[net] = ncount.get(net, 0) + 1
         ocount[osv] = ocount.get(osv, 0) + 1
-        rows_meta.append((ip, name, osv, net, ports, src))
+        rows_meta.append((ip, name, osv, net, ports, src, None))
+    known = live.get("hosts")
+    if known is not None:                       # one row per device, also those not seen now or removed
+        names, at = changes._names(cur), {}
+        for ip in _ipsort(names):
+            at.setdefault(f"n:{names[ip]}" if names[ip] else f"ip:{ip}", []).append(ip)
+        old, rows_meta, known = {r[0]: r for r in rows_meta}, [], [h for h in known if not nets_view or (h.get("ip") and in_nets(h["ip"], nets_view))]
+        for h in sorted(known, key=lambda h: (not h["seen_now"], _ipkey(h.get("ip")), h["label"])):
+            ips = at.get(h["key"], []) if h["seen_now"] else []
+            ports = sorted({p for ip in ips if ip in old for p in old[ip][4]}, key=lambda p: (p.split("/")[1], int(p.split("/")[0])))
+            rows_meta.append((h.get("ip") or "", h["label"] if h["key"].startswith("n:") else "", _clean_os(h.get("os")) or "unknown", h["net"], ports,
+                              h.get("source") or "", {**h, "at": ips}))
     top_ports = sorted(pcount, key=lambda p: (-pcount[p], int(p.split("/")[0])))[:16]
     nets = sorted(ncount, key=lambda n: ipaddress.ip_network(n))
     oses = sorted(ocount, key=lambda o: -ocount[o])[:10]
@@ -1322,14 +1446,17 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
                  'address was checked: ' + "; ".join(f"{e(n)} ({e(', '.join(ips))})" for n, ips in sorted(conf.items()))
                  + '</div>')
     R.append(f'<h2 id="hosts">Host inventory</h2><details class="tw" id="hostsBox" style="padding:10px 12px"><summary>'
-             f'show {len(hosts_all)} hosts</summary>'
+             f'show {len(hosts_all) if known is None else sum(1 for h in known if "all" in h["flags"])} hosts</summary>'
              + (f'<div class="rl-warn" style="margin:8px 0">Hidden: {e(", ".join(sorted(ghost)))} – "open" on '
                 f'{max(ghost.values())} of {len(cur.get("hosts", {}))} hosts in all networks. It is not the host that answers '
                 f'but a device in between (typically the firewall\'s SIP/SCCP helper).</div>' if ghost else "")
+             + ('<div class="mut" style="margin:8px 0;font-size:12.5px">The state of a host counts all checks, not only those of this view.</div>'
+                if known is not None and view else "")
              + '<div class="hfilters" id="hbar">'
              '<input class="search" id="hSearch" placeholder="filter: text · 10.80.0.0/25 · 10.80.0.10-50 · pc-,srv- (comma = or)">'
              '<span class="mono mut" id="hCount" style="font-size:11.5px"></span>'
              '<button class="btn" id="hReset" style="padding:4px 10px">reset</button>'
+             + (host_bar(known, live.get("long_days") or 30) if known is not None else "") +
              '<div class="hchips"><span class="hl">Network</span>' + chips("net", nets, ncount) + '</div>'
              '<div class="hchips"><span class="hl">OS</span>'
              + chips("os", oses, ocount, lambda o: o if len(o) <= 34 else o[:33] + "…") + '</div>'
@@ -1337,18 +1464,25 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
              '<button class="chip mode" id="hMode" title="several ports: all must be open / any is enough">all</button>'
              + chips("port", top_ports, pcount)
              + (f'<button class="chip" data-g="new" data-v="1">{"first seen" if inv else "new since previous run"}'
-                f'<span class="n">{n_new}</span></button>' if n_new else "") + '</div></div>'
+                f'<span class="n">{n_new}</span></button>' if n_new and known is None else "") + '</div></div>'
              '<table id="ht"><thead><tr><th>IP</th><th>Name</th>'
-             '<th>OS / vendor</th><th>Open ports</th>' + ('<th>First seen</th>' if inv else '')
+             '<th>OS / vendor</th>' + ('<th>Findings</th>' if known is not None else '') + '<th>Open ports</th>' + ('<th>First seen</th>' if inv else '')
              + '</tr></thead><tbody>')
-    for ip, name, osv, net, ports, src in rows_meta:
-        q = " ".join([ip, name, osv, *ports]).lower()
-        R.append(f'<tr data-q="{e(q)}" data-p=",{e(",".join(ports))}," data-ip="{int(ipaddress.ip_address(ip))}" '
-                 f'data-addr="{e(ip)}" data-net="{e(net)}" data-os="{e(osv)}" data-new="{1 if is_new(ip) else 0}">'
-                 f'<td class="id" style="color:var(--accent)">{e(ip)}</td>'
-                 + f'<td title="{e("name from " + src) if src else "no name – the device is tracked by its IP"}">{e(name)}</td>'
-                 + f'<td class="mut" title="{e(osv)}">{e(osv if osv != "unknown" else "")}</td>'
-                 f'<td class="id" style="color:var(--ink)">{e("  ".join(ports))}</td>' + (first_td(inv.get(ip)) if inv else "")
+    for ip, name, osv, net, ports, src, h in rows_meta:
+        q = " ".join([ip, name, osv, *ports, *((h["at"] + [x["fid"] for x in h["items"]]) if h else [])]).lower()
+        i_ = inv.get(ip) if h is None or h["seen_now"] else {"first": h.get("first_seen")}
+        new = is_new(ip) if h is None else "new" in h["flags"]
+        extra = f' data-st=" {e(" ".join(sorted(h["flags"])))} " data-key="{e(h["key"])}"' if h else ""
+        nm = e(name or (h["label"] if h and not ip else ""))
+        if h:
+            nm = f'<a href="/devices/{quote(h["key"], safe=":")}">{"" if h["seen_now"] else "◌ "}{nm or "host page"}</a>'
+        R.append(f'<tr data-q="{e(q)}" data-p=",{e(",".join(ports))}," data-ip="{_ipkey(ip)}" '
+                 f'data-addr="{e(ip)}" data-net="{e(net)}" data-os="{e(osv)}" data-new="{1 if new else 0}"{extra}>'
+                 f'<td class="id" style="color:var(--accent)">{e(ip)}'
+                 + (f' <span class="mut" title="{e(", ".join(h["at"]))}">+{len(h["at"]) - 1}</span>' if h and len(h["at"]) > 1 else "") + '</td>'
+                 + f'<td title="{e("name from " + src) if src else "no name – the device is tracked by its IP"}">{nm}</td>'
+                 + f'<td class="mut" title="{e(osv)}">{e(osv if osv != "unknown" else "")}</td>' + (host_cells(h) if h else "") +
+                 f'<td class="id" style="color:var(--ink)">{e("  ".join(ports))}</td>' + (first_td(i_) if inv else "")
                  + '</tr>')
     R.append('</tbody></table><div class="mut" id="hEmpty" style="display:none;padding:10px;font-size:12.5px">'
              'No host matches the filter.</div></details>')
@@ -1386,7 +1520,7 @@ def render(cur: dict, catalog: dict, prev: dict | None, period_runs: list, cfg: 
     # Changes are visible via the filter "changes only" and the Δ column. DNS records without an answer are at the bottom.
     part = {"groups": risk_groups(sc, psc, tmap), "nums": "".join(K), "over": "".join(T), "finds": "".join(FT),
             "mssql": "".join(R[:cut["runs"]]), "runs": "".join(R[cut["runs"]:cut["hosts"]]), "hosts": "".join(R[cut["hosts"]:])}
-    box = checks_box(sm, fmap, tmap, turned)
+    box = checks_box(sm, fmap, tmap, turned, fresh)
     if view:                                    # blocks that are switched off stay in the page (hidden), the script needs them
         show = [k for k in view["blocks"] if k in part]
         a(inc_html + risk_section(sc, psc, box + view_note(view, rows_all, rows)) + '<div class="work" id="work"><div class="wl">'

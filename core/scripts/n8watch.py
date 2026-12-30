@@ -40,6 +40,7 @@ import passive as P  # noqa: E402
 import trust  # noqa: E402
 from ui import UI  # noqa: E402
 import checks  # noqa: E402
+import evidence  # noqa: E402
 import report  # noqa: E402
 import inventory  # noqa: E402
 import selection  # noqa: E402
@@ -224,7 +225,8 @@ def cmd_check_creds(cfg: dict, args) -> int:
                         version=ssl.PROTOCOL_TLS_CLIENT) if ca else None
         srv = ldap3.Server(dc, port=636 if mode == "ldaps" else 389, use_ssl=mode == "ldaps", tls=tls, connect_timeout=10)
         c = ldap3.Connection(srv, user=f"{netbios}\\{user}", password=pw, authentication=ldap3.NTLM,
-                             auto_bind=False, receive_timeout=30)
+                             auto_bind=False, receive_timeout=30, read_only=True)
+        C.refuse_ldap_writes(c)
         c.open()
         if mode == "starttls" and not c.start_tls():
             raise RuntimeError(f"StartTLS failed: {c.result.get('description')}")
@@ -289,9 +291,9 @@ def cmd_preflight(cfg: dict, args) -> int:
             line("warn" if bad else "ok", f"RelayInformer: {bad or ' '.join(ri)}")
     try:
         import impacket  # noqa: F401
-        line("ok", "python3-impacket available (session query NWATCH-009)")
+        line("ok", "python3-impacket available (session query NWATCH-009, SYSVOL NWATCH-055/056)")
     except ImportError:
-        line("warn", "python3-impacket missing (apt install python3-impacket) – NWATCH-009 is skipped")
+        line("warn", "python3-impacket missing (apt install python3-impacket) – NWATCH-009, 055 and 056 are skipped")
     line("ok" if C.tool_path("rpcclient") else "warn",
          "rpcclient " + ("found" if C.tool_path("rpcclient") else "missing (apt install smbclient) – no krbtgt fallback"))
     line("ok" if C.tool_path("smbclient") else "warn",
@@ -453,9 +455,17 @@ def _summary(step: str, data: dict) -> list[str]:
             out.append(t0.get("error") or f"Tier 0: {len(acc)} active admin account(s), "
                        f"{sum(1 for a in acc if a.get('protected'))} in Protected Users"
                        + ("" if t0.get("protected_users_found", True) else " (group Protected Users not found)"))
+            l = {k: [] if k in ("asrep", "weak_flags") and isinstance(v, dict) else v for k, v in l.items()}      # query refused by the DC
+            if l.get("asrep") is not None or l.get("weak_flags") is not None:
+                out.append(f"{len(l.get('asrep') or [])} accounts without pre-authentication · {len(l.get('weak_flags') or [])} with weak flags · "
+                           f"{len((l.get('text_passwords') or {}).get('accounts') or [])} with a possible password in a text field")
             nt = l.get("ntlmv1") or {}
             out.append(nt.get("error") or "DCs: " + ", ".join(
                 f"{d.get('name')} ({len(d.get('gpos') or [])} GPOs)" for d in nt.get("dcs") or []))
+        sv = data.get("sysvol")
+        if sv:
+            out.append(sv.get("error") or f"SYSVOL: {sv['files']} files read, {len(sv['gpp'])} passwords in GPOs, "
+                       f"{len(sv['scripts'])} possible passwords in scripts" + ("" if sv["complete"] else f" – not complete ({sv['why']})"))
     elif step == "certipy":
         c = data.get("certipy")
         if c is None:
@@ -600,12 +610,15 @@ def cmd_run(cfg: dict, args) -> int:
     log = ui.log
 
     t_step: dict = {}
+    when: dict = {}                     # step -> [start, end], for the evidence of what n8watch asks itself
 
     def step_head(name, what):
         t_step[name] = time.time()
+        when[name] = [C.now_iso()] * 2
         ui.step(name, what)
 
     def step_done(name):
+        when[name] = [when.get(name, [C.now_iso()])[0], C.now_iso()]
         data.setdefault("timing", {})[name] = round(time.time() - t_step.get(name, time.time()))
         ui.step_end(_summary(name, data))
 
@@ -697,6 +710,7 @@ def cmd_run(cfg: dict, args) -> int:
     def stop_listener():
         if listener is not None and "passive" not in data:
             data["passive"] = listener.finish(int(pcfg.get("min_seconds", 300)))
+            when["listen"] = [when["listen"][0], C.now_iso()]
             ui.result("listen", _summary("listen", data))
     if test:
         ui.file("test run: does not count as a previous run and does not appear in the weekly report")
@@ -819,6 +833,7 @@ def cmd_run(cfg: dict, args) -> int:
     if "ldap" in steps:
         step_head("ldap", f"LDAP queries at DC {cfg['ad'].get('dc_ip') or '–'} (read only)")
         data["ldap"] = C.ldap_collect(r, cfg, creds)
+        data["sysvol"] = C.sysvol_passwords(r, cfg, creds, data["ldap"])
         step_done("ldap")
     if "certipy" in steps:
         step_head("certipy", "certipy find -vulnerable (read only)")
@@ -855,6 +870,10 @@ def cmd_run(cfg: dict, args) -> int:
     data["step_errors"] = sorted({k for k, v in r.status.items() if v.get("error") or v.get("timeout") or v.get("truncated")}
                                  | {e.split(":", 1)[0].rsplit(".", 1)[0] for e in C.PARSE_ERRORS})
     data["findings"] = checks.evaluate(data, cfg)
+    try:   # what the console shows as evidence of an entry
+        data["evidence"] = evidence.keep(data, raw, r.calls, when, cfg, {k: q[0] for k, q in C.LDAP_QUERIES.items()}, C.load_json_limited)
+    except Exception as ex:  # noqa: BLE001 – the findings must not fail because of it
+        log(f"  ! evidence not kept: {type(ex).__name__}: {ex}")
     try:   # device history (inventory.json): when was which device seen first
         st = inventory.update(cfg, list_runs(cfg), data, rd.name)
         data["inventory"] = inventory.for_run(st, data, rd.name)

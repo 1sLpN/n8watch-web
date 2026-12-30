@@ -32,7 +32,7 @@ MANUAL = _ids("010 024 036 037 039")
 # off by default, each needs a deliberate decision: check -> its flag under checks: in scope.yaml
 CARE = {"NWATCH-043": "ntlm_reflection", "NWATCH-044": "ssh_domain_creds"}
 # checks that sign in with the audit account – without any of them a run makes no logon at all
-LOGON = _ids("008 009 011 012 013 014 027 029 043 044 047 049 050 051")
+LOGON = _ids("008 009 011 012 013 014 027 029 043 044 047 049 050 051 055 056 057 058 059 060 061 062 063")
 
 ORDER = ("listen", "discovery", "tcp", "udp", "smb", "snmp", "ldap", "certipy", "mssql", "wpad", "egress")
 # check -> steps that deliver its data
@@ -46,6 +46,7 @@ NEEDS = {f"NWATCH-{k}": v for k, v in {
     "038": ("tcp", "smb"), "040": ("tcp", "udp"), "041": ("tcp", "smb"), "042": ("tcp", "smb"), "043": ("tcp", "smb"),
     "044": ("tcp", "smb"), "045": ("tcp",), "046": ("egress",), "047": ("tcp", "mssql"), "048": ("tcp",),
     "049": ("certipy",), "050": ("ldap",), "051": ("ldap",), "052": ("tcp",), "053": ("tcp",), "054": ("tcp",),
+    **{f"{n:03d}": ("ldap",) for n in range(55, 64)},
 }.items()}
 # NWATCH-038 (computer list) and NWATCH-021 (SPNs) also use AD, but only when the ldap step runs for another check
 # anyway: without Active Directory they still work from what the devices show.
@@ -53,7 +54,7 @@ NEEDS = {f"NWATCH-{k}": v for k, v in {
 PER_HOST_STEPS = {"tcp", "udp", "snmp", "mssql"}
 
 TOPICS = (
-    ("ad", "Active Directory & Kerberos", _ids("010 011 012 013 014 027 029 041 042 049 050 051")),
+    ("ad", "Active Directory & Kerberos", _ids("010 011 012 013 014 027 029 041 042 049 050 051 055 056 057 058 059 060 061 062 063")),
     ("smb", "SMB & NTLM", _ids("001 002 008 009 018 039 043 046")),
     ("net", "Name resolution & network", _ids("004 005 006 007 024 026 034 036 037 040")),
     ("rem", "Remote access & file transfer", _ids("003 015 019 020 028 035 044 048")),

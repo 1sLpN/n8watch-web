@@ -1,14 +1,28 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"></head><body style="margin:0;padding:16px;background:#ffffff">
-<div style="font:14px/1.5 Arial,Helvetica,sans-serif;color:#1b2333;max-width:600px">
-{% if test %}<p style="margin:0 0 12px;color:#56607a">This is a test e-mail.</p>{% endif %}
-<div style="font-size:19px;font-weight:bold">{{ d.name }} · {{ d.period }}</div>
-<div style="color:#56607a;font-size:13px">{{ d.n_checks }} checks · {{ d.targets if attach else ('whole scope' if d.targets == 'whole scope' else 'selected targets') }} · last scan {{ d.scan }}</div>
-{% if d.old %}<div style="background:#fff4d6;border:1px solid #e6c76a;border-radius:6px;padding:8px 10px;margin:12px 0"><b>No scan in the last 7 days.</b> The values are from {{ d.scan }}.</div>{% endif %}
-<table role="presentation" cellpadding="0" cellspacing="0" style="margin:14px 0;border-collapse:collapse;font-size:14px">
-{% for l, v in [('Open findings', d.nums.open), ('To review', d.review), ('New since ' ~ d.since, d.nums.new), ('Fixed since ' ~ d.since, d.nums.fixed), ('Affected devices', d.nums.hosts)] %}<tr><td style="padding:5px 24px 5px 0;border-bottom:1px solid #dbe0e9">{{ l }}</td><td style="padding:5px 0;border-bottom:1px solid #dbe0e9;text-align:right;font-weight:bold">{{ v if v is not none else 'not known' }}</td></tr>{% endfor %}
-{% if d.unchecked %}<tr><td style="padding:5px 24px 5px 0;border-bottom:1px solid #dbe0e9">Checks without a result</td><td style="padding:5px 0;border-bottom:1px solid #dbe0e9;text-align:right;font-weight:bold">{{ d.unchecked }}</td></tr>{% endif %}
-</table>
-{% if link %}<p style="margin:0 0 14px"><a href="{{ link }}" style="display:inline-block;background:#0b6b57;color:#ffffff;text-decoration:none;border-radius:6px;padding:9px 14px;font-weight:bold">Open in n8watch</a></p>{% endif %}
-<p style="margin:0;color:#56607a;font-size:12.5px">{% if attach %}The full report is attached. It names devices and their weak spots, please do not forward it.{% else %}This e-mail contains no device names. The details are only in the console, after signing in.{% endif %} The report covers only the checks and targets of this profile.</p>
-</div>
+{# e-mail clients: tables and inline styles only. Light colours without borders on purpose: Outlook recolours every
+   e-mail in dark mode, light ones turn out well and dark ones grey. The head is one picture, so it always keeps its colours. logo: cid: address in the e-mail, a path in the preview #}
+{% set mono = "Consolas,Menlo,'Courier New',monospace" %}{% set sans = "'Segoe UI',Arial,Helvetica,sans-serif" %}
+{% set sevc = {'critical': '#b3152a', 'high': '#a8500a', 'medium': '#7a5d00', 'low': '#1f5f94', 'info': '#56607a'} %}
+{% macro tile(label, v, col) %}<td width="33%" valign="top" bgcolor="#eef1f6" style="background:#eef1f6;border-radius:8px;padding:12px 14px">
+<div style="font:bold 26px/1.15 {{ mono }};color:{{ col if v is not none else '#56607a' }}">{{ v if v is not none else '–' }}</div>
+<div style="font:12px/1.4 {{ sans }};color:#56607a;margin-top:4px">{{ label }}{% if v is none %}: not known{% endif %}</div></td>{% endmacro %}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"></head>
+<body style="margin:0;padding:0">
+<div style="padding:12px 4px">
+<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="max-width:620px;margin:0 auto;background:#ffffff">
+<tr><td style="padding:0"><img src="{{ logo }}" width="620" alt="n8watch" style="display:block;width:100%;max-width:620px;height:auto;border:0;border-radius:8px 8px 0 0;font:bold 20px {{ mono }}"></td></tr>
+<tr><td style="padding:22px 22px 6px">
+{% if test %}<div style="margin:0 0 12px"><span style="font:11px/1.4 {{ mono }};color:#0b6b57;font-weight:bold">This is a test e-mail</span></div>{% endif %}
+<div style="font:11px/1.6 {{ mono }};letter-spacing:1.5px;color:#56607a;text-transform:uppercase">{{ d.kind }}</div>
+<div style="font:bold 23px/1.3 {{ mono }};color:#1b2333">{{ d.name }}</div>
+<div style="font:13px/1.6 {{ sans }};color:#56607a;margin-top:4px">{{ d.period }} · {{ d.n_checks }} check{{ 's' if d.n_checks != 1 }} · {{ d.targets if attach else ('whole scope' if d.targets == 'whole scope' else 'selected targets') }} · last scan {{ d.scan }}</div>
+{% if d.old %}<div style="background:#fff1cc;border-radius:8px;padding:10px 12px;margin:14px 0 0;font:13px/1.5 {{ sans }};color:#5c4400"><b>No scan in the last 7 days.</b> The values are from {{ d.scan }}.</div>{% endif %}
+</td></tr>
+<tr><td style="padding:10px 16px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="6" style="border-collapse:separate;table-layout:fixed">
+<tr>{{ tile('Open finding' ~ ('s' if d.nums.open != 1 else ''), d.nums.open, '#b3152a' if d.nums.open else '#0b6b57') }}{{ tile('New since ' ~ d.since, d.nums.new, '#a8500a' if d.nums.new else '#1b2333') }}{{ tile('Fixed since ' ~ d.since, d.nums.fixed, '#0b6b57' if d.nums.fixed else '#1b2333') }}</tr>
+<tr>{{ tile('Affected device' ~ ('s' if d.nums.hosts != 1 else ''), d.nums.hosts, '#1b2333') }}{{ tile('To review', d.review, '#a8500a' if d.review else '#1b2333') }}{{ tile('Checks without a result', d.unchecked, '#7a5d00' if d.unchecked else '#1b2333') }}</tr>
+</table></td></tr>
+{% if d.open %}<tr><td style="padding:8px 22px 0;font:13px/1.8 {{ sans }};color:#56607a">Open by severity:{% for s, c in sevc.items() %}{% set n = d.open|selectattr('sev', 'equalto', s)|list|length %}{% if n %} &nbsp;<span style="color:{{ c }};font-weight:bold;white-space:nowrap">{{ n }} {{ s }}</span>{% endif %}{% endfor %}</td></tr>{% endif %}
+{% if link %}<tr><td style="padding:18px 22px 4px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#0b6b57" style="background:#0b6b57;border-radius:8px"><a href="{{ link }}" style="display:inline-block;padding:11px 20px;font:bold 14px/1.2 {{ sans }};color:#ffffff;text-decoration:none">Open in n8watch</a></td></tr></table></td></tr>{% endif %}
+<tr><td style="padding:16px 22px 20px"><div style="font:12px/1.6 {{ sans }};color:#56607a">{% if attach %}The full report is attached. It names devices and their weak spots, please do not forward it.{% else %}This e-mail contains no device names. The details are only in the console, after signing in.{% endif %} The report covers only the checks and targets of this profile.</div></td></tr>
+</table></div>
 </body></html>

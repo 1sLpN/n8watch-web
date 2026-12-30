@@ -1,0 +1,69 @@
+/* Large window for a finding over the current state, in addition to the side panel (window.js).
+   Everything stays inside .wbg / .win: the report page has its own classes. */
+.dh .big{font-family:var(--mono);font-size:12px;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:6px;padding:4px 9px;cursor:pointer;margin-left:auto}
+.dh .big+.x{margin-left:0}.dh .big:hover{color:var(--ink)}
+.dev .evl{font:500 12px var(--sans);color:var(--accent);background:none;border:0;padding:0;margin-top:9px;cursor:pointer;display:block}
+.dev .evl:hover,.win .w-link:hover{text-decoration:underline}
+.wbg{position:fixed;inset:0;z-index:100;display:none;place-items:center;background:rgba(4,7,13,.66)}
+.wbg.on{display:grid}html.light .wbg{background:rgba(16,24,40,.45)}
+.win{width:min(1500px,95vw,max(80vw,1240px));height:min(900px,88vh);display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 30px 90px rgba(0,0,0,.55);outline:0;font:14px/1.5 var(--sans)}
+.win a{color:var(--accent);text-decoration:none}.win a:hover{text-decoration:underline}.win [hidden]{display:none!important}
+.win .muted,.win .why{color:var(--muted)}.win .small{font-size:12.5px}.win .mono{font-family:var(--mono)}.win .why{font-size:12px;display:block;overflow-wrap:anywhere}
+.w-h{padding:16px 22px 14px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 20px;align-items:start}
+.w-m{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font:12px var(--mono);color:var(--muted)}
+.win .w-h h2{margin:7px 0 0;font:600 20px/1.3 var(--mono);color:var(--ink);letter-spacing:0;text-transform:none;display:block}.win .w-h h2::after,.win .w-h h2::before{display:none}
+.w-n{display:flex;gap:6px;align-items:center;font:12px var(--mono);color:var(--muted)}.w-n .pos{min-width:58px;text-align:center}
+.win .wb{font:12px var(--mono);color:var(--ink);background:none;border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer;white-space:nowrap}
+.win .wb:hover{border-color:var(--accent);text-decoration:none}.win .wb:disabled{opacity:.35;cursor:default;border-color:var(--line)}
+.win :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.w-t{display:flex;gap:4px;align-items:center;border-bottom:1px solid var(--line);padding:0 14px;overflow-x:auto;overflow-y:hidden;flex:none;min-height:46px}
+.w-t .dtab{white-space:nowrap;padding:10px 12px}.w-t .dtab:focus-visible{outline-offset:-2px}.w-t .sp{flex:1}.w-a{display:flex;gap:4px}.w-a .wb{margin-bottom:6px}
+.w-b{flex:1;min-height:0;overflow:auto;padding:20px 22px}.w-b.split{padding:0;overflow:hidden}
+.w-f{flex:none;border-top:1px solid var(--line);padding:8px 22px;font:11.5px var(--mono);color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 22px}
+.w-f kbd{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-right:3px}
+.win .pill{display:inline-block;padding:0 8px;border-radius:999px;border:1px solid var(--muted-2);color:var(--muted);font-size:12px;white-space:nowrap}
+.win .pill.OPEN{border-color:var(--crit);color:var(--crit)}.win .pill.REVIEW{border-color:var(--high);color:var(--high)}.win .pill.RESOLVED{border-color:var(--accent);color:var(--accent)}
+.win .pill.INFO,.win .pill.new{border-color:var(--info);color:var(--info)}.win .pill.ERROR{border-color:var(--err);color:var(--err)}
+.win .mbadge{font:600 10px var(--mono);border:1px solid var(--muted-2);border-radius:4px;padding:1px 5px;color:var(--muted);display:inline-block;margin-top:4px}
+.win .note{font-size:13px;color:var(--muted);background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.win input[type=search]{font:13px var(--sans);color:var(--ink);background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:8px 11px;min-width:0;width:100%}
+.win .w-link{font:500 13px var(--sans);color:var(--accent);background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.win .evh .btn{margin-left:auto;font:12px var(--mono);color:var(--ink);background:none;border:1px solid var(--line);border-radius:7px;padding:5px 10px;cursor:pointer}.win .evh .btn:hover{border-color:var(--accent)}
+.win pre.cmd{display:block;margin:0;font:12px/1.65 var(--mono);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.win mark{background:rgba(255,210,63,.16);color:#ffd23f;border-radius:3px}html.light .win mark{background:#ffe9a3;color:#5a4300}
+.win h3{margin:0;font:600 14px/1.4 var(--sans);color:var(--ink);letter-spacing:0;text-transform:none}.win p{margin:0}.win .fl{color:var(--muted)}
+/* overview: what, risk and fix, the trend, the facts – and who is affected next to it */
+.w-b.ovb{padding:0;overflow:hidden}.w-b.ovb>section{display:grid;grid-template-columns:minmax(0,1fr) 330px;height:100%}
+.ov{overflow:auto;padding:26px 32px;display:flex;flex-direction:column;gap:28px}.ov>*{flex:none}
+.win .lead{font-size:18px;line-height:1.5;max-width:70ch;text-wrap:pretty}
+.ov-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.ov-2>div{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:14px 18px 16px}
+.ov-2 p{margin-top:6px;overflow-wrap:anywhere}.ov-2 .w-link{margin-top:10px}
+.bars{display:flex;gap:10px;align-items:flex-end;margin-top:12px;max-width:760px}.bars>div{flex:0 1 60px;min-width:0;display:flex;flex-direction:column;align-items:stretch;text-align:center;font-size:12px;color:var(--muted)}
+.bars b{font:600 13px var(--sans);color:var(--ink);font-variant-numeric:tabular-nums}.bars i{display:block;width:30px;align-self:center;min-height:2px;margin:4px 0 6px;border-radius:4px 4px 0 0;background:var(--muted-2);opacity:.75}.bars>div:last-child i{background:var(--accent);opacity:1}
+.bars span{white-space:nowrap}
+.win .facts{margin:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 28px;font-size:13px;border-top:1px solid var(--line);padding-top:18px}.facts .wide{grid-column:span 2}.facts .all{grid-column:1/-1}
+.facts dt{color:var(--muted);margin-bottom:2px}.facts dd{margin:0;overflow-wrap:anywhere}.facts .rcl{font:13px/1.6 var(--sans)}
+.ov-r{border-left:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;min-height:0}.ov-h{display:flex;justify-content:space-between;align-items:baseline;padding:18px 18px 8px}.ov-r .none{padding:0 18px}
+/* fix: the steps, next to them where, what else it closes and the planning */
+.w-b.fxb{padding:0;display:flex;flex-direction:column}.fx{flex:1 0 auto;display:grid;grid-template-columns:minmax(0,1fr) 400px}.fx+.fx{border-top:1px solid var(--line)}.fx .ov{overflow:visible;gap:24px}
+.fx .mh{display:flex;gap:6px;align-items:center;margin-bottom:8px}.fx .mid{font:12px var(--mono);color:var(--accent)}.fx .el-l{flex:none;overflow:visible}
+.fx .bf{border-left:3px solid var(--high);padding:2px 0 2px 16px}.fx .bf p{margin-top:4px}
+.win .fx .st{list-style:none;counter-reset:s;margin:10px 0 0;padding:0;display:grid;gap:10px}.fx .st li{counter-increment:s;display:flex;gap:14px;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:0}
+.fx .st li::before{content:counter(s);flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font:600 12px var(--mono);color:var(--accent);border:1px solid var(--accent)}.fx .st p{padding-top:1px;min-width:0;overflow-wrap:anywhere}
+.fx .cmd{margin-top:10px;padding:12px 14px}.fx .cmd code{font-size:12.5px}
+.win .rl{padding:18px;display:grid;gap:22px}.win .el-l+.rl{border-top:1px solid var(--line)}.win .rl h3+*{margin-top:8px}.win .rl .fv{font-size:13px}.win .rl p{font-size:13px}
+/* list of entries: one line each, name and address */
+.el{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--panel-2)}.el-h{padding:12px 12px 8px;display:grid;gap:8px}.el-h:empty{display:none}.el-h .w-link{padding:0 6px}
+.el-l{overflow:auto;flex:1;padding:4px 8px 10px}.el-l button{all:unset;box-sizing:border-box;display:flex;gap:8px;align-items:baseline;width:100%;padding:6px 10px;border-radius:7px;cursor:pointer;font-size:13.5px;color:var(--ink)}
+.el-l .n{min-width:0;overflow-wrap:anywhere}.el-l .a{margin-left:auto;font:12px var(--mono);color:var(--muted);white-space:nowrap}.el-l .dim .n,.el-l .tagm,.el-l .rest{color:var(--muted)}.el-l .tagn{color:var(--info);font-size:12px}
+.el-l button:hover{background:var(--panel)}.el-l button.on{background:color-mix(in srgb,var(--accent) 14%,transparent)}.win .el-l button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.w-b.split>section{display:flex;flex-direction:column;height:100%}.md{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr)}.w-b.one .el{display:none}.w-b.one .md{grid-template-columns:minmax(0,1fr)}
+.same{padding:12px 22px;border-bottom:1px solid var(--line);font-size:13.5px;overflow-wrap:anywhere}
+.ed{overflow:auto;padding:20px 24px;min-width:0;outline:0}.win .ed h3{font:600 17px var(--mono)}.ed .w-d{font-size:13px;margin:4px 0 0;overflow-wrap:anywhere}.ed .reason{margin-top:12px;max-width:90ch;overflow-wrap:anywhere}
+.win .ev{display:flex;flex-direction:column;gap:14px;margin-top:20px}.win .evh{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:13px}
+@media(max-width:1000px){.facts,.win .facts{grid-template-columns:repeat(2,minmax(0,1fr))}.w-b.ovb>section{grid-template-columns:minmax(0,1fr) 260px}.fx{grid-template-columns:minmax(0,1fr) 300px}}
+@media(max-width:800px){.win{width:100vw;height:100vh;height:100dvh;border-radius:0;border:0}.w-b.ovb,.w-b.split{overflow:auto}.w-b.ovb>section,.w-b.split>section,.md,.fx{display:block;height:auto}
+.ov{padding:16px 14px;overflow:visible}.ov-2{grid-template-columns:minmax(0,1fr)}.ov-r{border-left:0;border-top:1px solid var(--line)}.bars{gap:5px}.bars span{font-size:10.5px}
+.el{border-right:0;border-bottom:1px solid var(--line);max-height:36vh}.ed{overflow:visible;padding:14px}.same{padding:12px 14px}
+.w-h{padding:12px 14px;grid-template-columns:minmax(0,1fr)}.w-n{order:-1}.w-n [data-close]{margin-left:auto}.w-b{padding:14px}.w-t{padding:0 6px}.w-t .sp,.w-f{display:none}}
+@media print{.wbg{display:none!important}}

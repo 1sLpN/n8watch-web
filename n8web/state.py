@@ -101,7 +101,9 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
           ad: dict | None = None) -> dict:
     """base = run dict (not changed). missing = {device key: {"state": id of its last known state, "since": date}} –
     devices the base run did not reach. states = {state id: merged run dict (its last full run + later re-checks)}.
-    ad = {finding id: state id}: last state that had the AD data the base run lacks (changes.ad_checked).
+    ad = {finding id: [(state id, paths or None, paths)]}: last states that had the AD data the base run lacks
+    (changes.ad_checked) or had read a file in SYSVOL that the base run could not read: which paths to take from it (None: all)
+    and which not.
     -> {"data": base + carried entries, "ckey": {(fid, entry): device key}, "carried": {key: {"since", "fids"}},
         "notes": {fid: [text]}}"""
     import changes  # n8watch
@@ -111,6 +113,7 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
     cur.pop("_dir", None)
     fmap = {f["id"]: f for f in cur.get("findings", [])}
     live = answered(cur)
+    src = cur["_src"] = dict(cur.get("_src") or {})
     ckey: dict = {}
     carried: dict = {}
     notes: dict = {}
@@ -148,6 +151,7 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
                         continue
                     b.setdefault("affected", []).append(text)
                     ckey[(f["id"], text)] = k
+                    src[(f["id"], text)] = origin(old, f["id"], e)
                     st = [x for x in (b.get("status"), f["status"]) if x in RANK]
                     b["status"] = min(st, key=RANK.get)
                     notes.setdefault(f["id"], []).append(f"◐ {label} not verified in this run – last known state counts")
@@ -158,13 +162,14 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
                     continue
                 b.setdefault("affected", []).append(text)
                 ckey[(f["id"], text)] = k
+                src[(f["id"], text)] = origin(old, f["id"], e)
                 st = [x for x in (b.get("status"), f["status"]) if x in RANK]
                 b["status"] = min(st, key=RANK.get)
                 c = carried.setdefault(k, {"since": missing[k]["since"], "fids": []})
                 if f["id"] not in c["fids"]:
                     c["fids"].append(f["id"])
                 notes.setdefault(f["id"], []).append(f"◌ {label} not seen since {since} – last known state counts")
-    for fid, sid in (ad or {}).items():                    # AUD-001: entries from AD that the base run did not verify
+    for fid, sid, only, but in [(f_, *x) for f_, xs in (ad or {}).items() for x in xs]:                    # AUD-001: entries from AD that the base run did not verify
         f = next((x for x in (states.get(sid) or {}).get("findings", []) if x["id"] == fid), None)
         b = fmap.get(fid)
         if not f or not b or f.get("status") not in ("OPEN", "REVIEW") or b.get("status") not in CHECKED \
@@ -173,12 +178,13 @@ def carry(base: dict, missing: dict, states: dict, catalog_findings: list[dict],
         n = 0
         for e in f.get("affected") or []:
             k = changes._key(e, {})
-            if not k.startswith("x:"):
+            if not k.startswith("x:") or (only is not None and not changes.in_paths(k, only)) or changes.in_paths(k, but):
                 continue
             text = f"{changes.CARRIED.sub('', e)} · not verified in this run"
             if text not in b.setdefault("affected", []):
                 b["affected"].append(text)
                 ckey[(fid, text)] = k
+                src[(fid, text)] = origin(states[sid], fid, e)
                 n += 1
         if n:
             b["status"] = min((x for x in (b.get("status"), f["status"]) if x in RANK), key=RANK.get)
@@ -201,6 +207,7 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
     fmap = {f["id"]: f for f in cur.get("findings", [])}
     names = dict(changes._names(cur))
     live = set(cur.get("live") or [])
+    src = cur["_src"] = dict(cur.get("_src") or {})
     rc: dict = {}
     events = []
     rechecks = sorted(rechecks, key=lambda r: str(r.get("started", "")))
@@ -228,7 +235,6 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
             else:
                 cov_f = covered
             b = fmap.get(fid)
-            ad_ok = changes.ad_checked(t, fid)     # AUD-001: without AD data the entries from AD stay
             if b is None:
                 b = {"id": fid, "status": "NOT_CHECKED", "affected": [], "note": "", "method": ""}
                 cur.setdefault("findings", []).append(b)
@@ -241,6 +247,7 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
                 rc.setdefault(fid, []).append(f"{when} · {rid}: re-checked domain-wide – {f['status'].lower()}")
                 b.update(status=f["status"], affected=list(f.get("affected") or []), note=f.get("note", ""),
                          method=f.get("method", ""), v=f.get("v", b.get("v", 1)))
+                src.update({(fid, x): (t.get("_run"), x) for x in f.get("affected") or []})
                 continue
             okey = {x: ckey.get((fid, x)) or changes._key(x, names) for x in old}
             nkey = {x: changes._key(x, tnames) for x in f.get("affected") or []}
@@ -266,7 +273,7 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
                 if k[2:] in base_conf and eip and eip not in chk_ips:
                     return False                    # the name was on several addresses: this one must be checked
                 return bool(tips) and set(tips) <= chk_ips and (not eip or changes.same_asset(cur, eip, t, tips[0]))
-            keep = [x for x, k in okey.items() if not ((k in cov_f and confirmed(x, k)) or (k.startswith("x:") and ad_ok))]
+            keep = [x for x, k in okey.items() if not ((k in cov_f and confirmed(x, k)) or (k.startswith("x:") and changes.entry_checked(t, fid, k)))]
             if "checked" in b:                     # the history shows what this check covered by now
                 b["checked"] = sorted(set(b["checked"] or []) | chk_ips)
             old_here = {alias.get(okey[x], okey[x]) for x in old if x not in keep}
@@ -285,6 +292,7 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
             else:
                 b["status"] = "RESOLVED"
             b["affected"] = sorted(set(merged))
+            src.update({(fid, x): (t.get("_run"), x) for x in new_here})
         # host data of the reached devices
         steps = set(t.get("steps") or [])
         for ip in reached:
@@ -298,6 +306,12 @@ def merge(base: dict, rechecks: list[dict], catalog_findings: list[dict], run_id
                 names[ip] = tnames[ip]
         if changes.ad_checked(t, "NWATCH-038"):
             cur["_ad_checked"] = True
+        cur["_sysvol_checked"] = sorted(set(cur.get("_sysvol_checked") or []) | {
+            f["id"] for f in t.get("findings", []) if f["id"] in changes.SYSVOL_FIDS and f.get("status") in CHECKED
+            and changes.ad_checked(t, f["id"])})
+        for f in t.get("findings", []):                # what the re-check read counts from now on, what it did not read stays open
+            if f["id"] in changes.SYSVOL_FIDS and f.get("status") in CHECKED and changes.ad_checked(t, f["id"]):
+                cur["_sysvol_unread"] = {**(cur.get("_sysvol_unread") or {}), f["id"]: changes.unread(t, f["id"])}
         live |= reached
         events.append(ev)
     cur["live"] = sorted(live, key=lambda x: (0, int(ipaddress.ip_address(x)), "") if _isip(x) else (1, 0, x))
@@ -326,17 +340,23 @@ def fill_off(data: dict, earlier) -> dict:
     off = {f["id"] for f in data.get("findings", []) if f.get("off")}
     if not off:
         return data
-    keys, new = device_keys(data), {}
+    keys, new, src = device_keys(data), {}, dict(data.get("_src") or {})
     for r in earlier:
         names = None
         for f in r.get("findings", []):
             if f["id"] in off and f["id"] not in new and f.get("status") in CHECKED:
                 names = names if names is not None else changes._names(r)
                 aff = [e for e in f.get("affected") or [] if (k := changes._key(e, names)).startswith("x:") or k in keys]
+                src.update({(f["id"], e): origin(r, f["id"], e) for e in aff})
                 new[f["id"]] = {**f, "affected": aff, "status": f["status"] if aff or f["status"] == "RESOLVED" else "INFO"}
         if off <= set(new):
             break
-    return {**data, "findings": [new.get(f["id"], f) for f in data["findings"]]}
+    return {**data, "_src": src, "findings": [new.get(f["id"], f) for f in data["findings"]]}
+
+
+def origin(run: dict, fid: str, entry: str) -> tuple:
+    """(run id, text of the entry there): the run that found an entry of a merged state – its evidence is in that result."""
+    return (run.get("_src") or {}).get((fid, entry)) or (run.get("_run"), entry)
 
 
 def _isip(x: str) -> bool:
