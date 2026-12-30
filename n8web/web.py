@@ -494,7 +494,7 @@ def create_app(cfg: dict) -> FastAPI:
         rcs = rechecks_after(base["started"])
         shas = tuple(con.execute("SELECT sha256 FROM runs WHERE id=?", (x,)).fetchone()[0] for x in rcs)
         ms = tuple(con.execute("SELECT COUNT(*), MAX(id), MAX(revoked_at), COUNT(revoked_at) FROM marks").fetchone())
-        return (base["id"], tuple(rcs), base["sha256"], shas, ms, M.today(), R.signature(con), meta("last_import"),
+        return (base["id"], tuple(rcs), base["sha256"], shas, ms, M.today(), R.signature(con), meta("import_id") or meta("last_import"),
                 CS.signature(con) + json.dumps(CS.core_checks(con), sort_keys=True))
 
     @lru_cache(maxsize=4)
@@ -522,7 +522,7 @@ def create_app(cfg: dict) -> FastAPI:
         return out
 
     @lru_cache(maxsize=16)
-    def known_state(sid, upto):
+    def known_state(sid, upto, _imp):
         """Last known state from a full run: the run plus its re-checks before `upto` (merged)."""
         from . import state
         f = run_row(sid)
@@ -560,13 +560,13 @@ def create_app(cfg: dict) -> FastAPI:
                     want = [w for w in want if any(changes.in_paths(d_, [w]) and " – not read" not in d_ for d_ in found)]
                 if want == []:
                     break
-                st_ = known_state(x, b["started"]) if fid_ in changes.SYSVOL_FIDS else data(x)
+                st_ = known_state(x, b["started"], _imp) if fid_ in changes.SYSVOL_FIDS else data(x)
                 if not changes.ad_checked(st_, fid_):
                     continue
                 out_ = changes.unread(st_, fid_)
                 ad.setdefault(fid_, []).append((x, want, out_))
                 want = [u for u in out_ if want is None or changes.in_paths(u, want)] + [w for w in want or [] if changes.in_paths(w, out_) and w not in out_]
-        states = {sid: known_state(sid, b["started"])
+        states = {sid: known_state(sid, b["started"], _imp)
                   for sid in {v["state"] for v in missing.values()} | {v["state"] for v in partial.values()} | {x[0] for xs in ad.values() for x in xs}}
         return state.carry(data(base_id), missing, states, cat["findings"], partial, ad)
 

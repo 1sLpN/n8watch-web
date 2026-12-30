@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Entries without a usable answer, in every check, are called *not verified* instead of *affected* on the page of a finding, in the
   side panel and in the large window, with a note that this is neither a hit nor an all-clear. When a later scan reaches the
   device, an older missing result does not count as its last known state.
+- When the result of a run changed and was imported twice within one second, *Current state* and the pages of the findings kept
+  showing the first version until the next import. The last known state of a device could stay outdated in the same way.
 
 ## [1.2.0] – 2026-12-30
 

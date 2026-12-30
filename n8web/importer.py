@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,7 +179,7 @@ def run_import(con, runs_dir: Path, catalog: dict, ncfg: dict, force: bool = Fal
     n = rebuild_devices(con)
     _cat, status = fs.mitigations(ncfg)
     _write_status(con, status)
-    set_meta(con, last_import=_now(), runs_dir=str(runs_dir), mitigation_status=status, import_skipped=failed,
+    set_meta(con, last_import=_now(), import_id=secrets.token_hex(8), runs_dir=str(runs_dir), mitigation_status=status, import_skipped=failed,
              scoring=(ncfg or {}).get("scoring") or {}, project=(ncfg or {}).get("project") or "",
              scope={k: (ncfg.get("scope") or {}).get(k) or [] for k in ("include", "exclude")} if ncfg else
              (json.loads(con.execute("SELECT value FROM meta WHERE key='scope'").fetchone()[0])
